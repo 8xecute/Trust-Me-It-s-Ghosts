@@ -834,22 +834,23 @@ def test_modular_data_and_categorized_audio_assets() -> None:
     from backend.state_manager import audio_bucket_for_entry
 
     repo = ScenarioRepository()
-    subtitle_only_buckets = {"act_d", "act_e", "act_f"}
+    subtitle_only_buckets = {"act_e", "act_f"}
     voiced_entries = [
         entry for entry in repo.dialogues if audio_bucket_for_entry(entry) not in subtitle_only_buckets
     ]
     subtitle_entries = [
         entry for entry in repo.dialogues if audio_bucket_for_entry(entry) in subtitle_only_buckets
     ]
-    assert len(voiced_entries) == 128
-    assert len(subtitle_entries) == 81
-    assert repo.count_cached_audio() == 128
+    assert len(voiced_entries) == 156
+    assert len(subtitle_entries) == 53
+    assert repo.count_cached_audio() == 156
     assert repo.resolve_audio_url("a1_intro_dm") == "/audio_assets/act_a/a1_intro_dm.wav"
     assert repo.resolve_audio_url("b1_intro_dm") == "/audio_assets/act_b/b1_intro_dm.wav"
     assert repo.resolve_audio_url("c1_intro_dm") == "/audio_assets/act_c/c1_intro_dm.wav"
+    assert repo.resolve_audio_url("d1_intro_dm") == "/audio_assets/act_d/d1_intro_dm.wav"
     assert repo.resolve_audio_url("combat_drowned_intro") == "/audio_assets/combat/combat_drowned_intro.wav"
     assert repo.resolve_audio_url("filler_dm_think") == "/audio_assets/fillers/filler_dm_think.wav"
-    assert repo.resolve_audio_url("d1_intro_dm") is None
+    assert repo.resolve_audio_url("e1_intro_dm") is None
 
     assert audio_bucket_for_entry(repo.dialogues_by_id["a1_qa_missing_who"]) == "act_a"
     assert audio_bucket_for_entry(repo.dialogues_by_id["b2_qa_ton_friends"]) == "act_b"
@@ -866,9 +867,10 @@ def test_modular_data_and_categorized_audio_assets() -> None:
     with TestClient(app) as client:
         res_health = client.get("/healthz")
         assert res_health.status_code == 200
-        assert res_health.json()["pregen_audio_count"] == 128
+        assert res_health.json()["pregen_audio_count"] == 156
         assert client.get("/audio_assets/act_b/b1_intro_dm.wav").status_code == 200
         assert client.get("/audio_assets/act_c/c1_intro_dm.wav").status_code == 200
+        assert client.get("/audio_assets/act_d/d1_intro_dm.wav").status_code == 200
 
 
 def test_story_workspace_files_and_roundtrip_parser(tmp_path: Path) -> None:
@@ -1131,7 +1133,7 @@ def test_lobby_presets_and_full_act_a_to_f_progression() -> None:
     _, ev_d = mgr.advance_to_act("FULLRUN", "D")
     assert room.current_scene == "D1"
     assert ev_d[0]["dialogue_id"] == "d1_intro_dm"
-    assert ev_d[0]["audio_url"] is None
+    assert ev_d[0]["audio_url"] == "/audio_assets/act_d/d1_intro_dm.wav"
 
     mgr.move_board_node("FULLRUN", "cart_tracks_d5", "ฟรังก์")
     room.clues_found.extend(["shrine_three_names", "cart_tracks_to_house"])
@@ -1141,6 +1143,7 @@ def test_lobby_presets_and_full_act_a_to_f_progression() -> None:
     _, ev_e = mgr.advance_to_act("FULLRUN", "E")
     assert room.current_scene == "E1"
     assert ev_e[0]["dialogue_id"] == "e1_intro_dm"
+    assert ev_e[0]["audio_url"] is None
     room.clues_found.append("ritual_bracelet_core")
     mgr.move_board_node("FULLRUN", "e_to_act_f_ritual", "ฟรังก์")
     assert room.ending_triggered == "act_e_complete"
@@ -1787,7 +1790,7 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
     scenes = repo.scenes if isinstance(repo.scenes, dict) else {s["id"]: s for s in repo.scenes}
 
     # 1. Every quick_prompt across Acts A-F never falls into local_fallback_generic;
-    #    every non-check, non-combat prompt in Acts A-C resolves to mode='script' with cached .wav on disk.
+    #    every non-check, non-combat prompt in Acts A-D resolves to mode='script' with cached .wav on disk.
     for scene_id, scene in scenes.items():
         for idx, qp in enumerate(scene.get("quick_prompts", [])):
             mgr = RoomManager(repo)
@@ -1799,7 +1802,7 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
 
             is_check = dec.requested_check_id is not None or "_missing_requires" in (dec.reason or "")
             is_combat = bool(dec.state_updates and dec.state_updates.start_combat) or dec.action_kind == "combat"
-            if scene_id[0] in {"A", "B", "C"} and not is_check and not is_combat:
+            if scene_id[0] in {"A", "B", "C", "D"} and not is_check and not is_combat:
                 assert dec.mode == "script" and dec.selected_audio_id, (
                     f"{scene_id}[{idx}] should resolve to scripted dialogue: {dec}"
                 )
