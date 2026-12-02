@@ -330,6 +330,12 @@
           "text": "ห่อผ้าดำกับรถเข็นที่คุณเห็นคืนนั้นมีลักษณะยังไง?",
           "requires_clues": ["ton_black_bundle_clue"],
           "badge": "เจาะลึก"
+        },
+        {
+          "text": "ต้นไว้ใจพวกเราได้เลย ทำไมถึงดูกลัวกับข่าวลือขนาดนี้ครับ?",
+          "min_trust": { "ต้น": 1 },
+          "hide_when_clues": ["ton_black_bundle_clue"],
+          "badge": "ไว้ใจปลดล็อก"
         }
       ],
       "role_whispers": [

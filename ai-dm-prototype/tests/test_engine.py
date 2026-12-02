@@ -1827,6 +1827,10 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
             for iid in dp.get("requires_items", []):
                 if iid not in room.inventory:
                     room.inventory.append(iid)
+            if isinstance(dp.get("min_trust"), dict):
+                for npc_k, thr in dp["min_trust"].items():
+                    canon_k = mgr._canonical_trust_npc(npc_k) or npc_k
+                    room.npc_trust[canon_k] = max(int(room.npc_trust.get(canon_k, 0)), int(thr))
             visible_texts = [p["text"] for p in mgr.get_visible_quick_prompts(room)]
             assert qp in visible_texts, f"{scene_id} deep[{d_idx}] not visible even with reqs"
             dec = engine._local_fallback_decision(room, mgr, qp)
@@ -2026,3 +2030,126 @@ def test_five_gameplay_upgrades_end_to_end() -> None:
     assert master["result"]["tier"] == "master"
     assert master["ending"] == "ending_a"
     assert room_f.ending_triggered == "ending_a"
+
+
+def test_map_ping_party_vote_and_active_npc_trust() -> None:
+    repo = ScenarioRepository()
+    mgr = RoomManager(repo)
+
+    # 1. Single player vote passes immediately without blocking
+    r1, p1, _ = mgr.add_player("VOT1", "vs1", "เอก", "investigator", start_act="A")
+    solo_vote = mgr.start_party_vote("VOT1", "vs1", "advance_act", {"act": "B"}, "ข้ามบท B")
+    assert solo_vote["status"] == "passed" and solo_vote["immediate"] is True
+
+    # 2. Multi-player ping + vote flow (2 players require 2/2; 3 players require 2/3)
+    r2, pa1, _ = mgr.add_player("VOT2", "vp1", "เอก", "investigator", start_act="A")
+    _, pa2, _ = mgr.add_player("VOT2", "vp2", "มุก", "medium", start_act="A")
+
+    # Ping node + freeform coordinates clamped cleanly
+    p_node = mgr.ping_board_node("VOT2", "vp1", node_id="company_van")
+    assert p_node["node_id"] == "company_van" and p_node["x"] == 45.0
+    p_free = mgr.ping_board_node("VOT2", "vp1", x=120.0, y=-5.0)
+    assert p_free["x"] == 96.0 and p_free["y"] == 4.0
+    assert len(mgr.serialize_public_state(r2)["board_pings"]) == 1  # replaced per player
+    with pytest.raises(ValueError):
+        mgr.ping_board_node("VOT2", "vp1", node_id="headman_living_room")  # Act B node rejected in Act A
+
+    # Start vote with 2 players -> pending (1/2)
+    v_start = mgr.start_party_vote("VOT2", "vp1", "advance_act", {"act": "B"}, "ข้ามเข้าสู่ ACT B")
+    assert v_start["status"] == "pending"
+    assert v_start["vote"]["yes_count"] == 1 and v_start["vote"]["required"] == 2
+    assert mgr.serialize_public_state(r2)["active_vote"]["id"] == v_start["vote"]["id"]
+
+    # Non-initiator cannot cancel while initiator connected
+    with pytest.raises(ValueError):
+        mgr.cancel_party_vote("VOT2", "vp2")
+
+    # Rejecting in 2-player party cancels vote cleanly
+    v_rej = mgr.cast_party_vote("VOT2", "vp2", "no")
+    assert v_rej["status"] == "rejected"
+    assert r2.active_vote is None
+
+    # 3-player majority (2/3 passes)
+    _, pa3, _ = mgr.add_player("VOT2", "vp3", "ต้นขับ", "driver", start_act="A")
+    v3 = mgr.start_party_vote("VOT2", "vp1", "start_combat", {}, "เริ่มต่อสู้")
+    assert v3["status"] == "pending" and v3["vote"]["required"] == 2
+    v3_pass = mgr.cast_party_vote("VOT2", "vp2", "yes")
+    assert v3_pass["status"] == "passed" and r2.active_vote is None
+
+    # Disconnecting a player re-evaluates vote without deadlock
+    mgr.start_party_vote("VOT2", "vp1", "advance_act", {"act": "B"}, "ไปต่อ ACT B")
+    pa2.connected = False
+    re_res = mgr.reevaluate_vote_on_leave(r2)
+    assert re_res is None  # still waiting on pa3
+    pending_snap = mgr.serialize_public_state(r2)["active_vote"]
+    assert pending_snap["total"] == 2 and pending_snap["required"] == 2
+    pa3.connected = False
+    re_pass = mgr.reevaluate_vote_on_leave(r2)
+    assert re_pass is not None and re_pass["status"] == "passed"
+
+    # 3. Active npc_trust gameplay effects
+    rt, pt1, _ = mgr.add_player("TRU1", "ts1", "เอก", "investigator", start_act="A")
+    rt.started = True
+
+    # +1 trust unlocks high-trust quick prompt in A1
+    assert not any("ไว้ใจปลดล็อก" == p.get("badge") for p in mgr.get_visible_quick_prompts(rt))
+    rt.npc_trust["ประเสริฐ"] = 1
+    assert any("ไว้ใจปลดล็อก" == p.get("badge") for p in mgr.get_visible_quick_prompts(rt))
+
+    # -2 trust refuses protected scripted dialogue in A1 & reveals trust-repair prompt
+    rt.npc_trust["ประเสริฐ"] = -2
+    assert any("กู้ความไว้ใจ" == p.get("badge") for p in mgr.get_visible_quick_prompts(rt))
+    ref_out = mgr.validate_and_apply_decision(
+        rt,
+        DMDecision(
+            mode="script",
+            character="ประเสริฐ",
+            selected_audio_id="a1_qa_hiding_secret",
+            reason="test_trust_refusal",
+        ),
+        "เอก",
+        actor_sid="ts1",
+    )
+    assert ref_out["trust_refused"] is True
+    assert "prasert_nervous_clue" not in rt.clues_found
+
+    # Apology/empathy repairs trust +1 up to 0 max
+    msg1 = mgr.try_repair_scene_npc_trust(rt, "ใจเย็น ๆ นะครับ ขอโทษที่ถามแรงไป")
+    assert msg1 and rt.npc_trust["ประเสริฐ"] == -1
+    mgr.try_repair_scene_npc_trust(rt, "ขอโทษครับ เข้าใจแล้ว")
+    assert rt.npc_trust["ประเสริฐ"] == 0
+    assert mgr.try_repair_scene_npc_trust(rt, "ขอโทษอีกทีครับ") is None  # capped at 0
+
+    # Trust modifies dice check DC (+2 -> -2 DC; -2 -> +2 DC) and keeps delta across select_stat
+    rt_b, pb1, _ = mgr.add_player("TRU2", "tb1", "เอก", "investigator", start_act="B")
+    rt_b.started = True
+    rt_b.current_scene = "B2"
+    mgr._grant_clue(rt_b, "ton_saw_person_at_grove")
+
+    rt_b.npc_trust["ต้น"] = 2
+    pend_easy = mgr.trigger_check(rt_b, "B3_TON_DISCLOSURE", "เอก", requested_by_sid="tb1")
+    assert pend_easy is not None and pend_easy["dc"] == 12 and pend_easy["trust_dc_delta"] == -2
+    alt_opt = next((o for o in pend_easy.get("alt_stats", []) if o.get("stat") != pend_easy["base_stat"]), None)
+    if alt_opt:
+        mgr.prep_pending_check("TRU2", "tb1", "select_stat", stat=alt_opt["stat"])
+        assert rt_b.pending_check["dc"] == max(5, int(alt_opt["dc"]) - 2)
+    rt_b.pending_check = None
+
+    rt_b.npc_trust["ต้น"] = -1
+    pend_hard = mgr.trigger_check(rt_b, "B3_TON_DISCLOSURE", "เอก", requested_by_sid="tb1")
+    assert pend_hard is not None and pend_hard["dc"] == 15 and pend_hard["trust_dc_delta"] == 1
+    rt_b.pending_check = None
+    rt_b.npc_trust["ต้น"] = -2
+    assert mgr.trigger_check(rt_b, "B3_TON_DISCLOSURE", "เอก", requested_by_sid="tb1") is None
+
+    # Canonical alias maps Mae Kaew consistently and applies +2 DC at trust -2
+    assert mgr._canonical_trust_npc("แม่แก้ว (นางตานี)") == "แม่แก้ว"
+    rt_f, _, _ = mgr.add_player("TRU_F", "tf1", "เอก", "investigator", start_act="F")
+    rt_f.started = True
+    rt_f.current_scene = "F5"
+    rt_f.npc_trust["แม่แก้ว"] = -2
+    pend_f = mgr.trigger_check(rt_f, "F5_KAEW_RECONCILE", "เอก", requested_by_sid="tf1")
+    assert pend_f is not None and pend_f["dc"] == 19 and pend_f["trust_dc_delta"] == 2
+    pub_tru = mgr.serialize_public_state(rt_b)
+    assert pub_tru["npc_trust_effects"]["ต้น"]["dc_delta"] == 2
+    assert pub_tru["npc_trust_effects"]["ต้น"]["refusing_deep"] is True

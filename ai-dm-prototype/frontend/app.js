@@ -46,6 +46,9 @@
   let privateWhispersState = { player_id: "", role_id: "", whispers: [] };
   let activeEvidenceItemId = null;
   let deductionDraftAnswers = {};
+  let isBoardPingMode = false;
+  let lastSeenVoteId = "";
+  let boardPingExpiryTimer = null;
   const recentClueIds = new Set();
   const expandedClueIds = new Set();
   const collapsedClueIds = new Set();
@@ -223,6 +226,7 @@
       document.querySelector('.stage-tab[data-view="scene"]')?.click();
     } else if (activeMobileTab === "board") {
       document.querySelector('.stage-tab[data-view="board"]')?.click();
+      $("mobile-dot-board")?.classList.add("hidden");
     } else if (activeMobileTab === "clues") {
       document.querySelector('.journal-tab[data-tab="clues"]')?.click();
       if (unreadClueCount > 0) {
@@ -230,6 +234,7 @@
         updateMobileBadges(currentState);
       }
     } else if (activeMobileTab === "party") {
+      $("mobile-dot-party")?.classList.add("hidden");
       const activeJournal = document.querySelector(".journal-tab.active")?.dataset.tab;
       if (!activeJournal || activeJournal === "clues") {
         document.querySelector('.journal-tab[data-tab="players"]')?.click();
@@ -1373,7 +1378,117 @@
     });
   }
 
-  function renderNpcTrustList(act, trustMap) {
+  function renderBoardPings(pings) {
+    const layer = $("board-pings-layer");
+    if (!layer) return;
+    layer.innerHTML = "";
+    const nowSec = Date.now() / 1000;
+    const active = (pings || []).filter((p) => !p.expires_at || p.expires_at > nowSec);
+    active.forEach((p) => {
+      const marker = document.createElement("div");
+      marker.className = "board-ping-marker";
+      marker.style.left = `${p.x}%`;
+      marker.style.top = `${p.y}%`;
+      const ring = document.createElement("span");
+      ring.className = "board-ping-ring";
+      const pill = document.createElement("span");
+      pill.className = "board-ping-pill";
+      pill.textContent = `📍 ${p.player_name}${p.target_name ? ` · ${p.target_name}` : ""}`;
+      marker.appendChild(ring);
+      marker.appendChild(pill);
+      layer.appendChild(marker);
+    });
+    if (boardPingExpiryTimer) {
+      clearTimeout(boardPingExpiryTimer);
+      boardPingExpiryTimer = null;
+    }
+    if (active.length) {
+      boardPingExpiryTimer = setTimeout(() => {
+        if (currentState) renderBoardPings(currentState.board_pings || []);
+      }, 2500);
+    }
+  }
+
+  function renderPartyVoteBanner(state, me) {
+    const banner = $("party-vote-banner");
+    if (!banner) return;
+    const vote = state?.active_vote;
+    if (!vote) {
+      lastSeenVoteId = "";
+      banner.classList.add("hidden");
+      banner.innerHTML = "";
+      return;
+    }
+    if (vote.id && vote.id !== lastSeenVoteId) {
+      lastSeenVoteId = vote.id;
+      audioFX?.playSfx("vote_chime");
+    }
+    const myId = me?.id || myPlayer?.id;
+    const myChoice = vote.votes?.[myId] || null;
+    const isInitiator = myId && vote.initiated_by_id === myId;
+    const pct = Math.max(8, Math.min(100, Math.round((vote.yes_count / Math.max(1, vote.required)) * 100)));
+
+    banner.innerHTML = "";
+    banner.classList.remove("hidden");
+
+    const top = document.createElement("div");
+    top.className = "party-vote-top";
+    const kicker = document.createElement("span");
+    kicker.className = "party-vote-kicker";
+    kicker.textContent = "โหวตทีม (Ready Check)";
+    const countSpan = document.createElement("span");
+    countSpan.className = "party-vote-count";
+    countSpan.textContent = `เห็นด้วย ${vote.yes_count}/${vote.required} (ทีม ${vote.total} คน)`;
+    top.appendChild(kicker);
+    top.appendChild(countSpan);
+
+    const labelEl = document.createElement("div");
+    labelEl.className = "party-vote-label";
+    labelEl.textContent = `${vote.initiated_by_name} เสนอ: ${vote.label}`;
+
+    const track = document.createElement("div");
+    track.className = "party-vote-track";
+    const fill = document.createElement("div");
+    fill.className = "party-vote-fill";
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+
+    const actions = document.createElement("div");
+    actions.className = "party-vote-actions";
+
+    const yesBtn = document.createElement("button");
+    yesBtn.type = "button";
+    yesBtn.className = `btn btn-sm ${myChoice === "yes" ? "btn-primary" : "btn-secondary"}`;
+    yesBtn.textContent = myChoice === "yes" ? "✓ พร้อมแล้ว" : "พร้อม / เห็นด้วย";
+    yesBtn.disabled = myChoice === "yes";
+    yesBtn.addEventListener("click", () => socket?.emit("vote:cast", { choice: "yes" }));
+
+    const noBtn = document.createElement("button");
+    noBtn.type = "button";
+    noBtn.className = `btn btn-sm ${myChoice === "no" ? "btn-danger" : "btn-ghost"}`;
+    noBtn.textContent = myChoice === "no" ? "✗ ยังไม่พร้อม" : "ยังไม่พร้อม";
+    noBtn.disabled = myChoice === "no";
+    noBtn.addEventListener("click", () => socket?.emit("vote:cast", { choice: "no" }));
+
+    actions.appendChild(yesBtn);
+    actions.appendChild(noBtn);
+
+    if (isInitiator) {
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "ยกเลิก";
+      cancelBtn.addEventListener("click", () => socket?.emit("vote:cancel", {}));
+      actions.appendChild(cancelBtn);
+    }
+
+    banner.appendChild(top);
+    banner.appendChild(labelEl);
+    banner.appendChild(track);
+    banner.appendChild(actions);
+  }
+
+  function renderNpcTrustList(act, trustMap, trustEffectsMap) {
     const listEl = $("npc-trust-list");
     const titleEl = $("trust-card-title");
     if (!listEl) return;
@@ -1381,9 +1496,9 @@
       A: ["ประเสริฐ"],
       B: ["วิชัย", "ต้น"],
       C: ["ยายบุญมี"],
-      D: ["แม่แก้ว (นางตานี)"],
+      D: ["แม่แก้ว"],
       E: ["ดล", "วิชัย"],
-      F: ["แม่แก้ว (นางตานี)", "ประเสริฐ"],
+      F: ["แม่แก้ว", "ประเสริฐ"],
     };
     const npcs = npcsByAct[act] || ["ประเสริฐ"];
     if (titleEl) {
@@ -1399,12 +1514,15 @@
     }
     listEl.innerHTML = "";
     npcs.forEach((npcName) => {
-      const val = trustMap?.[npcName] ?? 0;
+      const val = Number(trustMap?.[npcName] ?? 0);
+      const eff = trustEffectsMap?.[npcName];
       const pct = Math.max(5, Math.min(100, ((val + 3) / 8) * 100));
-      const statusLabel =
-        val > 0 ? `เชื่อใจ (+${val})` : val < 0 ? `ระแวง (${val})` : "ปกติ (0)";
+      const statusLabel = eff?.attitude
+        ? `${eff.attitude} (${val > 0 ? `+${val}` : val})`
+        : val > 0 ? `เชื่อใจ (+${val})` : val < 0 ? `ระแวง (${val})` : "ปกติ (0)";
+      const toneCls = val >= 1 ? "is-positive" : val <= -1 ? "is-negative" : "is-neutral";
       const item = document.createElement("div");
-      item.className = "npc-trust-item";
+      item.className = `npc-trust-item ${toneCls}`;
       item.innerHTML = `
         <div class="npc-trust-head">
           <span class="npc-trust-name"></span>
@@ -1413,9 +1531,12 @@
         <div class="trust-track">
           <div class="trust-fill" style="width: ${pct}%"></div>
         </div>
+        <div class="trust-effect-note"></div>
       `;
-      item.querySelector(".npc-trust-name").textContent = NPC_DISPLAY_LABELS[npcName] || npcName;
+      item.querySelector(".npc-trust-name").textContent =
+        NPC_DISPLAY_LABELS[npcName] || (npcName === "แม่แก้ว" ? "แม่แก้ว (นางตานี)" : npcName);
       item.querySelector(".trust-label").textContent = statusLabel;
+      item.querySelector(".trust-effect-note").textContent = eff?.effect_th || "";
       listEl.appendChild(item);
     });
   }
@@ -1759,13 +1880,17 @@
     }
     const attemptPart =
       (chk.attempt || 1) > 1 ? ` · ครั้งที่ ${chk.attempt}/${chk.max_attempts || 2}` : "";
+    const trustPart =
+      chk.trust_npc && chk.trust_dc_delta
+        ? ` · ผลจากความไว้ใจ (${chk.trust_npc} ${chk.trust_dc_delta > 0 ? `+${chk.trust_dc_delta}` : chk.trust_dc_delta} DC)`
+        : "";
     const statPart = isRoller
       ? `ค่าสถานะ: ${chk.stat} (${mod >= 0 ? `+${mod}` : mod})`
       : `ค่าสถานะ: ${chk.stat}${rollerStats != null ? ` (${rollerStats >= 0 ? `+${rollerStats}` : rollerStats})` : ""}`;
 
     $("dice-check-title").textContent = chk.title;
     $("dice-check-meta").textContent =
-      `${statPart}${bonusParts.length ? ` · ${bonusParts.join(" · ")}` : ""} | เป้าหมาย DC ${chk.dc}${attemptPart}`;
+      `${statPart}${bonusParts.length ? ` · ${bonusParts.join(" · ")}` : ""} | เป้าหมาย DC ${chk.dc}${trustPart}${attemptPart}`;
 
     const focusBtn = $("dice-focus-btn");
     if (focusBtn) {
@@ -1910,6 +2035,11 @@
 
     const endingOverlay = $("ending-overlay");
     if (state.ending) {
+      if (window.innerWidth <= 960 && activeMobileTab !== "play") {
+        setMobileTab("play");
+      } else if (!$("board-view")?.classList.contains("hidden")) {
+        document.querySelector('.stage-tab[data-view="scene"]')?.click();
+      }
       endingOverlay.classList.remove("hidden");
       const nextActByEnding = {
         act_a_complete: ["B", "ไปต่อ ACT B: เข้าบ้านผู้ใหญ่บ้าน"],
@@ -2034,8 +2164,25 @@
       statusEl.className = `board-node-status ${statusCls}`;
       statusEl.textContent = statusLabel;
 
+      const nodePingBtn = document.createElement("button");
+      nodePingBtn.type = "button";
+      nodePingBtn.className = "board-node-ping-btn";
+      nodePingBtn.title = `ปักหมุดชวนเพื่อนมาที่ ${node.name}`;
+      nodePingBtn.setAttribute("aria-label", `Ping ${node.name}`);
+      nodePingBtn.textContent = "📍";
+      nodePingBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!socket) return;
+        socket.emit("board:ping", { node_id: node.id });
+      });
+
+      const rightHead = document.createElement("div");
+      rightHead.className = "board-node-head-right";
+      rightHead.appendChild(statusEl);
+      rightHead.appendChild(nodePingBtn);
+
       headEl.appendChild(titleEl);
-      headEl.appendChild(statusEl);
+      headEl.appendChild(rightHead);
 
       const subEl = document.createElement("div");
       subEl.className = "board-node-sub";
@@ -2046,6 +2193,10 @@
 
       btn.addEventListener("click", () => {
         if (!socket || !node.unlocked) return;
+        if (isBoardPingMode) {
+          socket.emit("board:ping", { node_id: node.id });
+          return;
+        }
         const missing = currentState?.guideline?.missing_recommended || [];
         if (isExit && missing.length > 0) {
           openBoardExitConfirm(node, missing);
@@ -2056,6 +2207,8 @@
       nodesLayer.appendChild(btn);
     });
     $("board-current-label").textContent = `ตำแหน่งปัจจุบัน: ${activeNodeName}`;
+    renderBoardPings(state.board_pings || []);
+    renderPartyVoteBanner(state, me);
 
     // Dice Check panel
     renderPendingCheckPanel(state, me);
@@ -2075,11 +2228,14 @@
         if (!promptText) return;
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = pItem.is_deep ? "quick-chip is-deep" : "quick-chip";
+        const isRepair = pItem.badge === "กู้ความไว้ใจ";
+        chip.className = pItem.is_deep
+          ? `quick-chip is-deep ${isRepair ? "is-trust-repair" : ""}`
+          : "quick-chip";
         if (pItem.is_deep) {
           const tag = document.createElement("span");
           tag.className = "deep-tag";
-          tag.textContent = "เบาะแสปลดล็อก";
+          tag.textContent = pItem.badge || "เบาะแสปลดล็อก";
           chip.appendChild(tag);
           chip.appendChild(document.createTextNode(promptText));
         } else {
@@ -2091,7 +2247,7 @@
     }
 
     // Clues, Items, Trust
-    renderNpcTrustList(act, state.npc_trust);
+    renderNpcTrustList(act, state.npc_trust, state.npc_trust_effects);
 
     const clues = state.clues_found || [];
     renderCluesDossier(clues, act);
@@ -3084,6 +3240,18 @@
     closeDeductionModal();
     privateWhispersState = { player_id: "", role_id: "", whispers: [] };
     deductionDraftAnswers = {};
+    isBoardPingMode = false;
+    lastSeenVoteId = "";
+    if (boardPingExpiryTimer) {
+      clearTimeout(boardPingExpiryTimer);
+      boardPingExpiryTimer = null;
+    }
+    $("board-ping-mode-btn")?.classList.remove("is-active");
+    $("board-ping-mode-btn")?.setAttribute("aria-pressed", "false");
+    $("board-canvas-inner")?.classList.remove("ping-mode");
+    $("party-vote-banner")?.classList.add("hidden");
+    $("mobile-dot-board")?.classList.add("hidden");
+    $("mobile-dot-party")?.classList.add("hidden");
     renderRoleWhisperCard();
     $("deduction-cta-bar")?.classList.add("hidden");
     $("ending-overlay")?.classList.add("hidden");
@@ -3454,7 +3622,27 @@
 
     socket.on("player:whispers", (payload) => {
       privateWhispersState = payload || { player_id: "", role_id: "", whispers: [] };
+      const hasNew = (privateWhispersState.whispers || []).some((w) => w.is_new && !w.shared);
+      if (hasNew && window.innerWidth <= 960 && activeMobileTab !== "party") {
+        $("mobile-dot-party")?.classList.remove("hidden");
+      }
       renderRoleWhisperCard();
+    });
+
+    socket.on("board:pinged", (ping) => {
+      if (!ping) return;
+      audioFX?.playSfx("map_ping");
+      if (!currentState) return;
+      const list = (currentState.board_pings || []).filter((p) => p.player_id !== ping.player_id);
+      list.push(ping);
+      currentState.board_pings = list;
+      renderBoardPings(list);
+      const onBoardDesktop = !$("board-view")?.classList.contains("hidden");
+      if (window.innerWidth <= 960 && activeMobileTab !== "board") {
+        $("mobile-dot-board")?.classList.remove("hidden");
+      } else if (!onBoardDesktop && ping.player_id !== myPlayer?.public_id && ping.player_id !== myPlayer?.id) {
+        showToast(`${ping.player_name} ปักหมุดนำทางบนแผนที่: ${ping.target_name}`);
+      }
     });
   }
 
@@ -3775,6 +3963,37 @@
     });
     $("deduction-submit-btn")?.addEventListener("click", () => submitDeductionForm(false));
     $("deduction-submit-close-btn")?.addEventListener("click", () => submitDeductionForm(true));
+
+    $("board-ping-mode-btn")?.addEventListener("click", () => {
+      isBoardPingMode = !isBoardPingMode;
+      const btn = $("board-ping-mode-btn");
+      btn?.classList.toggle("is-active", isBoardPingMode);
+      btn?.setAttribute("aria-pressed", isBoardPingMode ? "true" : "false");
+      $("board-canvas-inner")?.classList.toggle("ping-mode", isBoardPingMode);
+      showToast(isBoardPingMode ? "แตะจุดไหนก็ได้บนแผนที่เพื่อปักหมุดชวนเพื่อน" : "ปิดโหมดปักหมุดอิสระแล้ว");
+    });
+
+    const _emitCanvasPing = (e) => {
+      const canvas = $("board-canvas-inner");
+      if (!canvas || !socket) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
+      const y = Math.max(4, Math.min(96, ((e.clientY - rect.top) / rect.height) * 100));
+      socket.emit("board:ping", { x, y });
+    };
+
+    $("board-canvas-inner")?.addEventListener("click", (e) => {
+      if (!isBoardPingMode) return;
+      if (e.target.closest(".board-node-btn")) return;
+      _emitCanvasPing(e);
+    });
+
+    $("board-canvas-inner")?.addEventListener("contextmenu", (e) => {
+      if (e.target.closest(".board-node-btn")) return;
+      e.preventDefault();
+      _emitCanvasPing(e);
+    });
 
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {

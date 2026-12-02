@@ -166,6 +166,12 @@
           "requires_clues": ["prasert_nervous_clue"],
           "hide_when_clues": ["kaew_mention"],
           "badge": "เจาะลึก"
+        },
+        {
+          "text": "ผู้ใหญ่ไว้ใจพวกเราได้ เล่าเรื่องหญิงชุดเขียวแถวสวนให้ฟังหน่อยได้ไหมครับ?",
+          "min_trust": { "ประเสริฐ": 1 },
+          "hide_when_clues": ["kaew_mention"],
+          "badge": "ไว้ใจปลดล็อก"
         }
       ],
       "role_whispers": [

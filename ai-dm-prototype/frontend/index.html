@@ -299,28 +299,34 @@
           <!-- 2D ANTIQUE VILLAGE BOARD MAP VIEW -->
           <div id="board-view" class="board-view hidden">
             <div class="board-header">
-              <span>แผนที่ปฏิบัติการ 2D — คลิกหมุดสถานที่เพื่อเคลื่อนย้ายทีม</span>
-              <span id="board-current-label" class="board-current-label">ตำแหน่งปัจจุบัน: ศาลาริมทาง</span>
+              <span>แผนที่ปฏิบัติการ 2D — คลิกหมุดเพื่อย้ายทีม หรือกด 📍 เพื่อ Ping ชวนเพื่อน</span>
+              <div class="board-header-actions">
+                <button id="board-ping-mode-btn" class="btn btn-ghost btn-sm" type="button" aria-pressed="false">📍 ปักหมุดอิสระ</button>
+                <span id="board-current-label" class="board-current-label">ตำแหน่งปัจจุบัน: ศาลาริมทาง</span>
+              </div>
             </div>
             <div class="board-canvas-wrap">
-              <svg class="board-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <defs>
-                  <pattern id="isoGrid" width="10" height="10" patternUnits="userSpaceOnUse">
-                    <path d="M 10 0 L 0 0 0 10" fill="none" stroke="rgba(239,233,222,0.06)" stroke-width="0.35" />
-                  </pattern>
-                </defs>
-                <rect width="100" height="100" fill="url(#isoGrid)" />
-                <path d="M 0 84 Q 35 76, 62 86 T 100 80" fill="none" stroke="rgba(76,195,138,0.22)" stroke-width="1.2" />
-                <path d="M 54 62 Q 72 58, 92 68" fill="none" stroke="rgba(76,195,138,0.14)" stroke-width="0.7" stroke-dasharray="1.5 1.5" />
-                <g transform="translate(89, 13)" stroke="rgba(212,168,83,0.45)" fill="none" stroke-width="0.45">
-                  <circle cx="0" cy="0" r="5.5" />
-                  <path d="M 0 -7 L 0 7 M -7 0 L 7 0" />
-                  <polygon points="0,-6 1.2,-1.5 -1.2,-1.5" fill="rgba(212,168,83,0.65)" />
-                </g>
-                <text x="89" y="22.5" text-anchor="middle" fill="rgba(212,168,83,0.6)" font-size="3">เหนือ</text>
-                <g id="board-routes-layer"></g>
-              </svg>
-              <div id="board-nodes-layer" class="board-nodes-layer"></div>
+              <div id="board-canvas-inner" class="board-canvas-inner">
+                <svg class="board-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                  <defs>
+                    <pattern id="isoGrid" width="10" height="10" patternUnits="userSpaceOnUse">
+                      <path d="M 10 0 L 0 0 0 10" fill="none" stroke="rgba(239,233,222,0.06)" stroke-width="0.35" />
+                    </pattern>
+                  </defs>
+                  <rect width="100" height="100" fill="url(#isoGrid)" />
+                  <path d="M 0 84 Q 35 76, 62 86 T 100 80" fill="none" stroke="rgba(76,195,138,0.22)" stroke-width="1.2" />
+                  <path d="M 54 62 Q 72 58, 92 68" fill="none" stroke="rgba(76,195,138,0.14)" stroke-width="0.7" stroke-dasharray="1.5 1.5" />
+                  <g transform="translate(89, 13)" stroke="rgba(212,168,83,0.45)" fill="none" stroke-width="0.45">
+                    <circle cx="0" cy="0" r="5.5" />
+                    <path d="M 0 -7 L 0 7 M -7 0 L 7 0" />
+                    <polygon points="0,-6 1.2,-1.5 -1.2,-1.5" fill="rgba(212,168,83,0.65)" />
+                  </g>
+                  <text x="89" y="22.5" text-anchor="middle" fill="rgba(212,168,83,0.6)" font-size="3">เหนือ</text>
+                  <g id="board-routes-layer"></g>
+                </svg>
+                <div id="board-nodes-layer" class="board-nodes-layer"></div>
+                <div id="board-pings-layer" class="board-pings-layer" aria-live="polite"></div>
+              </div>
             </div>
 
             <!-- NON-BLOCKING ACT-EXIT CONFIRM MODAL -->
@@ -611,6 +617,7 @@
       <button class="mobile-nav-btn" type="button" data-mobile-tab="board">
         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" /><line x1="9" y1="3" x2="9" y2="18" /><line x1="15" y1="6" x2="15" y2="21" /></svg>
         <span>แผนที่</span>
+        <span id="mobile-dot-board" class="mobile-nav-dot hidden" aria-hidden="true"></span>
       </button>
       <button class="mobile-nav-btn" type="button" data-mobile-tab="clues">
         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
@@ -620,9 +627,13 @@
       <button class="mobile-nav-btn" type="button" data-mobile-tab="party">
         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
         <span>ทีม/บันทึก</span>
+        <span id="mobile-dot-party" class="mobile-nav-dot hidden" aria-hidden="true"></span>
       </button>
     </nav>
   </div>
+
+  <!-- FLOATING PARTY VOTE / READY CHECK BANNER -->
+  <div id="party-vote-banner" class="party-vote-banner hidden" role="dialog" aria-live="polite" aria-label="โหวตความพร้อมของทีม"></div>
 
   <!-- AUTHENTIC EVIDENCE VIEWER MODAL -->
   <div id="evidence-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="evidence-modal-title">

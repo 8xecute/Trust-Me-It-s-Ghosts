@@ -403,5 +403,56 @@
         ]
       }
     ]
+  },
+  "npc_trust_rules": {
+    "refusal_threshold": -2,
+    "dc_modifiers": {
+      "2": -2,
+      "1": -1,
+      "0": 0,
+      "-1": 1,
+      "-2": 2
+    },
+    "check_trust_npcs": {
+      "B3_TON_DISCLOSURE": "ต้น",
+      "C5_EVACUATION_RECORDS": "ยายบุญมี",
+      "D3_KAEW_CONTACT": "แม่แก้ว",
+      "E3_HOSTAGES_ORDER": "ดล",
+      "E5_WICHAI_NEGOTIATE": "วิชัย",
+      "F5_KAEW_RECONCILE": "แม่แก้ว"
+    },
+    "protected_dialogues_by_npc": {
+      "ประเสริฐ": {
+        "dialogue_ids": ["a1_qa_hiding_secret", "a1_qa_green_lady", "a3_qa_why_not_grove"],
+        "refusal_text": "ผู้ใหญ่ประเสริฐถอนหายใจหนักและปิดแฟ้มลงแน่น: \"ถ้าพวกคุณยังไม่ไว้ใจและเอาแต่กดดันผมแบบนี้ ผมคงไม่ขอเล่าเรื่องลึก ๆ อะไรให้ฟังแล้ว\""
+      },
+      "วิชัย": {
+        "dialogue_ids": ["b1_qa_wichai_land", "b1_qa_wichai_hand", "b1_qa_wichai_flood_kaew"],
+        "refusal_text": "วิชัยเบือนหน้าหนีและเก็บกระดาษบนโต๊ะ: \"ถ้าพูดกันไม่รู้เรื่องแบบนี้ ผมไม่มีความเห็นเรื่องนั้น ถามคนอื่นดูเอาเองแล้วกัน\""
+      },
+      "ต้น": {
+        "dialogue_ids": ["b2_qa_ton_why_scared", "b2_qa_ton_bundle_detail"],
+        "refusal_text": "ต้นถอยหลังไปก้าวหนึ่งและส่ายหน้า: \"ขอโทษนะครับ... แต่ผมไม่กล้าไว้ใจเล่าเรื่องนี้ให้พวกคุณฟังตอนนี้จริง ๆ\""
+      },
+      "ยายบุญมี": {
+        "dialogue_ids": ["c5_qa_black_thread_warning", "c5_qa_floodgate_book", "c5_qa_which_child"],
+        "refusal_text": "ยายบุญมีนิ่งเงียบและหลุบตาลง: \"คนใจร้อนไม่ฟังคำเตือน ยายคงยังบอกเรื่องสำคัญให้รู้ไม่ได้หรอกลูก\""
+      },
+      "แม่แก้ว": {
+        "dialogue_ids": ["d3_qa_who_controls", "d3_qa_boonmee"],
+        "refusal_text": "เงาหญิงชุดเขียวถอยห่างเข้าไปในม่านไอน้ำ เสียงสะท้อนเย็นเยียบดังขึ้น: \"พวกเจ้าไม่ได้มาด้วยใจปรองดอง... ข้าไม่ขอเอ่ยคำใดอีก!\""
+      }
+    },
+    "recovery_keywords": [
+      "ขอโทษ",
+      "ใจเย็น",
+      "เข้าใจ",
+      "ช่วยจริง",
+      "ขอบคุณ",
+      "ไม่ได้กล่าวหา",
+      "ไม่ได้มาจับผิด",
+      "เชื่อใจ",
+      "ฟังคุณ"
+    ]
   }
 }

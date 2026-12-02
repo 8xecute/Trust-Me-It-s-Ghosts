@@ -111,6 +111,7 @@ def load_scenario_files(data_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]
             "combine_recipes": case_meta.get("combine_recipes", []),
             "evidence_documents": case_meta.get("evidence_documents", {}),
             "case_deduction": case_meta.get("case_deduction", {}),
+            "npc_trust_rules": case_meta.get("npc_trust_rules", {}),
             "roles": roles_raw.get("roles", []),
             "clues_catalog": clues_catalog,
             "items_catalog": items_catalog,
@@ -158,6 +159,7 @@ class ScenarioRepository:
         }
         self.evidence_documents: dict[str, dict[str, Any]] = lore_raw.get("evidence_documents", {})
         self.case_deduction: dict[str, Any] = lore_raw.get("case_deduction", {})
+        self.npc_trust_rules: dict[str, Any] = lore_raw.get("npc_trust_rules", {})
         self.roles: list[dict[str, Any]] = lore_raw.get("roles", [])
         self.roles_by_id: dict[str, dict[str, Any]] = {r["id"]: r for r in self.roles}
         self.clues_catalog: dict[str, dict[str, str]] = lore_raw.get("clues_catalog", {})
@@ -352,7 +354,14 @@ class RoomState:
     inventory: list[str] = field(default_factory=list)
     clues_found: list[str] = field(default_factory=list)
     npc_trust: dict[str, int] = field(
-        default_factory=lambda: {"ประเสริฐ": 0, "วิชัย": 0, "ต้น": 0}
+        default_factory=lambda: {
+            "ประเสริฐ": 0,
+            "วิชัย": 0,
+            "ต้น": 0,
+            "ยายบุญมี": 0,
+            "แม่แก้ว": 0,
+            "ดล": 0,
+        }
     )
     played_audio_ids: list[str] = field(default_factory=list)
     visited_scenes: list[str] = field(default_factory=list)
@@ -396,6 +405,8 @@ class RoomState:
     seen_whisper_ids_by_token: dict[str, list[str]] = field(default_factory=dict)
     shared_whispers: list[dict[str, Any]] = field(default_factory=list)
     deduction_result: Optional[dict[str, Any]] = None
+    board_pings: list[dict[str, Any]] = field(default_factory=list)
+    active_vote: Optional[dict[str, Any]] = None
 
 
 class RoomManager:
@@ -843,13 +854,83 @@ class RoomManager:
         min_trust = cond.get("min_trust")
         if isinstance(min_trust, dict):
             for npc_name, threshold in min_trust.items():
-                if room.npc_trust.get(npc_name, 0) < int(threshold):
+                canon = self._canonical_trust_npc(npc_name) or npc_name
+                if room.npc_trust.get(canon, 0) < int(threshold):
                     return False
         elif min_trust is not None:
-            trust_npc = default_speaker if default_speaker in room.npc_trust else "ประเสริฐ"
+            canon_default = self._canonical_trust_npc(default_speaker)
+            trust_npc = canon_default if canon_default in room.npc_trust else "ประเสริฐ"
             if room.npc_trust.get(trust_npc, 0) < int(min_trust):
                 return False
         return True
+
+    _TRUST_NPC_ALIASES: dict[str, str] = {
+        "ประเสริฐ": "ประเสริฐ",
+        "ผู้ใหญ่ประเสริฐ": "ประเสริฐ",
+        "วิชัย": "วิชัย",
+        "ผู้ช่วยวิชัย": "วิชัย",
+        "ต้น": "ต้น",
+        "อาสาสมัครต้น": "ต้น",
+        "ยายบุญมี": "ยายบุญมี",
+        "แม่แก้ว": "แม่แก้ว",
+        "แม่แก้ว (นางตานี)": "แม่แก้ว",
+        "ดล": "ดล",
+        "นายดล": "ดล",
+    }
+
+    def _canonical_trust_npc(self, name: Optional[str]) -> Optional[str]:
+        if not name:
+            return None
+        clean = str(name).strip()
+        if clean in self._TRUST_NPC_ALIASES:
+            return self._TRUST_NPC_ALIASES[clean]
+        if "แม่แก้ว" in clean:
+            return "แม่แก้ว"
+        if "ประเสริฐ" in clean:
+            return "ประเสริฐ"
+        if "วิชัย" in clean:
+            return "วิชัย"
+        if "ยายบุญมี" in clean:
+            return "ยายบุญมี"
+        if clean in {"ดล", "นายดล"}:
+            return "ดล"
+        if clean in {"ต้น", "อาสาสมัครต้น"}:
+            return "ต้น"
+        return clean
+
+    def compute_trust_dc_adjustment(self, room: RoomState, npc_name: str) -> dict[str, Any]:
+        canon = self._canonical_trust_npc(npc_name) or npc_name
+        val = int(room.npc_trust.get(canon, 0))
+        rules = self.repo.npc_trust_rules or {}
+        refusal_threshold = int(rules.get("refusal_threshold", -2))
+        if val >= 2:
+            dc_delta = -2
+            attitude = "ไว้วางใจสูง"
+            effect_th = "ลด DC การเจรจา/ตรวจสอบ -2"
+        elif val == 1:
+            dc_delta = -1
+            attitude = "เป็นมิตร"
+            effect_th = "ลด DC -1 และเปิดคำถามเจาะลึก"
+        elif val == 0:
+            dc_delta = 0
+            attitude = "ปกติ"
+            effect_th = "ไม่มีผลปรับค่า DC"
+        elif val == -1:
+            dc_delta = 1
+            attitude = "ระแวง"
+            effect_th = "เพิ่ม DC +1 (ตอบสั้นลง)"
+        else:
+            dc_delta = 2
+            attitude = "ไม่ไว้ใจ"
+            effect_th = "เพิ่ม DC +2 และปฏิเสธคำถามเจาะลึก"
+        return {
+            "npc": canon,
+            "value": val,
+            "dc_delta": dc_delta,
+            "attitude": attitude,
+            "effect_th": effect_th,
+            "refusing_deep": val <= refusal_threshold,
+        }
 
     def _meets_trigger_condition(self, room: RoomState, entry: dict[str, Any]) -> bool:
         cond = entry.get("trigger_condition") or {}
@@ -1083,8 +1164,9 @@ class RoomManager:
         for item_id in unlocks.get("items", []):
             self._grant_item(room, item_id)
         for npc, delta in (unlocks.get("trust_delta") or {}).items():
-            cur = room.npc_trust.get(npc, 0)
-            room.npc_trust[npc] = max(-3, min(5, cur + int(delta)))
+            canon = self._canonical_trust_npc(npc) or npc
+            cur = room.npc_trust.get(canon, 0)
+            room.npc_trust[canon] = max(-3, min(5, cur + int(delta)))
 
         # Horror Sanity check: hearing the eerie radio voice drains 1 Sanity (min 1)
         if did == "a2_radio_voice" and first_time:
@@ -1217,8 +1299,10 @@ class RoomManager:
         room.board_node = entry_node
         if entry_scene not in room.visited_scenes:
             room.visited_scenes.append(entry_scene)
-        for npc_name in ("ประเสริฐ", "วิชัย", "ต้น", "ยายบุญมี", "แม่แก้ว"):
+        for npc_name in ("ประเสริฐ", "วิชัย", "ต้น", "ยายบุญมี", "แม่แก้ว", "ดล"):
             room.npc_trust.setdefault(npc_name, 0)
+        room.active_vote = None
+        room.board_pings.clear()
         self._apply_post_combat_recovery(room, "act_transition")
 
         events: list[dict[str, Any]] = []
@@ -1458,14 +1542,21 @@ class RoomManager:
 
         base_stat = str(chk["stat"]).upper()
         base_dc = int(chk["dc"])
+        trust_npc_raw = chk.get("trust_npc") or (self.repo.npc_trust_rules.get("check_trust_npcs") or {}).get(check_id)
+        trust_adj = self.compute_trust_dc_adjustment(room, str(trust_npc_raw)) if trust_npc_raw else None
+        effective_dc = max(5, base_dc + (trust_adj["dc_delta"] if trust_adj else 0))
         pending = {
             "id": chk["id"],
             "check_id": chk["id"],
             "title": chk["title"],
             "stat": base_stat,
             "base_stat": base_stat,
-            "dc": base_dc,
+            "dc": effective_dc,
             "base_dc": base_dc,
+            "trust_npc": trust_adj["npc"] if trust_adj else None,
+            "trust_value": trust_adj["value"] if trust_adj else 0,
+            "trust_dc_delta": trust_adj["dc_delta"] if trust_adj else 0,
+            "trust_attitude": trust_adj["attitude"] if trust_adj else None,
             "partial_margin": int(chk.get("partial_margin", 3)),
             "requested_by": actor.name if actor else requested_by,
             "requested_by_sid": actor.sid if actor else None,
@@ -1522,7 +1613,8 @@ class RoomManager:
             if not matched:
                 raise ValueError("แนวทางทอยที่เลือกไม่ถูกต้องสำหรับจุดนี้")
             pending["stat"] = matched["stat"]
-            pending["dc"] = int(matched["dc"])
+            trust_delta = int(pending.get("trust_dc_delta") or 0)
+            pending["dc"] = max(5, int(matched["dc"]) + trust_delta)
             return {"pending_check": pending, "notice": f"{player.name} เลือกแนวทาง {pending['stat']} (DC {pending['dc']})"}
 
         if norm_action == "toggle_focus":
@@ -1669,6 +1761,28 @@ class RoomManager:
 
         recipient_scope = str(chk_meta.get("recipient_scope") or chk.get("recipient_scope") or "party")
         consequence_th = self._apply_check_tier_effects(room, chk, tier, player, recipient_scope)
+        trust_npc = self._canonical_trust_npc(
+            chk_meta.get("trust_npc")
+            or chk.get("trust_npc")
+            or (self.repo.npc_trust_rules.get("check_trust_npcs") or {}).get(chk["id"])
+        )
+        if trust_npc and trust_npc in room.npc_trust:
+            if tier == "failure" and stat_name == "SOC":
+                room.npc_trust[trust_npc] = max(-3, min(5, room.npc_trust[trust_npc] - 1))
+                trust_note = f"{trust_npc} เสียความไว้ใจ (-1) จากการเจรจาไม่สำเร็จ"
+                consequence_th = f"{consequence_th} | {trust_note}" if consequence_th else trust_note
+                self.append_log(room, "ระบบ", trust_note, kind="system")
+            elif tier == "full" and trust_npc != "วิชัย":
+                raw_td = (outcome_entry.get("unlocks") or {}).get("trust_delta") or {} if outcome_entry else {}
+                already_up = any(
+                    (self._canonical_trust_npc(k) or k) == trust_npc and int(v) > 0
+                    for k, v in raw_td.items()
+                )
+                if not already_up:
+                    room.npc_trust[trust_npc] = max(-3, min(5, room.npc_trust[trust_npc] + 1))
+                    trust_note = f"{trust_npc} รู้สึกไว้ใจทีมมากขึ้น (+1)"
+                    consequence_th = f"{consequence_th} | {trust_note}" if consequence_th else trust_note
+                    self.append_log(room, "ระบบ", trust_note, kind="system")
         if not outcome_entry and consequence_th:
             self.append_log(room, "DM", consequence_th, kind="check")
             audio_event = self._build_audio_payload(None, "DM", consequence_th, mode="script")
@@ -1697,6 +1811,10 @@ class RoomManager:
             "bonus_reasons": bonus_reasons,
             "total": total,
             "dc": dc,
+            "base_dc": int(chk_meta.get("base_dc") or dc),
+            "trust_npc": trust_npc,
+            "trust_dc_delta": int(chk_meta.get("trust_dc_delta") or 0),
+            "trust_attitude": chk_meta.get("trust_attitude"),
             "stat": stat_name,
             "rolled_by": roller_name,
             "attempt": attempt,
@@ -1720,6 +1838,10 @@ class RoomManager:
                 "bonus_reasons": bonus_reasons,
                 "total": total,
                 "dc": dc,
+                "base_dc": int(chk_meta.get("base_dc") or dc),
+                "trust_npc": trust_npc,
+                "trust_dc_delta": int(chk_meta.get("trust_dc_delta") or 0),
+                "trust_attitude": chk_meta.get("trust_attitude"),
                 "tier": tier,
                 "tier_label": tier_label,
                 "rolled_by": roller_name,
@@ -3028,43 +3150,66 @@ class RoomManager:
                             mode="script",
                         )
 
+        trust_refused = False
         if decision.mode == "script" and decision.selected_audio_id in eligible_by_id:
             entry = eligible_by_id[decision.selected_audio_id]
-            proposed_next_scene = self._apply_dialogue_unlocks(room, entry)
-            if entry["id"] == "b_ending_to_act_c":
-                farewell_ev = self._build_wichai_farewell_event(room)
-                self.append_log(room, entry["speaker"], entry["text"], kind="dialogue")
-                ending_ev = self._build_audio_payload(
-                    dialogue_id=entry["id"],
-                    speaker=entry["speaker"],
-                    text=entry["text"],
-                    mode="script",
-                )
-                if farewell_ev is not None:
-                    primary_event = farewell_ev
-                    queued_events.append(ending_ev)
-                else:
-                    primary_event = ending_ev
-                if room.ending_triggered is None:
-                    room.ending_triggered = "act_b_complete"
+            rules = self.repo.npc_trust_rules or {}
+            refusal_threshold = int(rules.get("refusal_threshold", -2))
+            protected_map = rules.get("protected_dialogues_by_npc") or {}
+            refusal_block: Optional[tuple[str, str]] = None
+            for p_npc, p_cfg in protected_map.items():
+                if not isinstance(p_cfg, dict):
+                    continue
+                if entry["id"] in (p_cfg.get("dialogue_ids") or []):
+                    canon_p = self._canonical_trust_npc(p_npc) or p_npc
+                    if int(room.npc_trust.get(canon_p, 0)) <= refusal_threshold:
+                        refusal_block = (
+                            entry.get("speaker") or default_speaker,
+                            str(p_cfg.get("refusal_text") or "คู่สนทนาไม่ยอมเปิดปากตอบคำถามนี้เพราะยังไม่ไว้ใจ"),
+                        )
+                    break
+
+            if refusal_block is not None:
+                trust_refused = True
+                ref_speaker, ref_text = refusal_block
+                self.append_log(room, ref_speaker, ref_text, kind="dialogue")
+                primary_event = self._build_audio_payload(None, ref_speaker, ref_text, mode="script")
             else:
-                self.append_log(room, entry["speaker"], entry["text"], kind="dialogue")
-                primary_event = self._build_audio_payload(
-                    dialogue_id=entry["id"],
-                    speaker=entry["speaker"],
-                    text=entry["text"],
-                    mode="script",
-                )
-                if entry["id"] == "a3_ending_true" and room.ending_triggered is None:
-                    room.ending_triggered = "act_a_complete"
-                elif entry["id"] == "c_ending_to_act_d" and room.ending_triggered is None:
-                    room.ending_triggered = "act_c_complete"
-                elif entry["id"] == "d_ending_to_act_e" and room.ending_triggered is None:
-                    room.ending_triggered = "act_d_complete"
-                elif entry["id"] == "e_ending_to_act_f" and room.ending_triggered is None:
-                    room.ending_triggered = "act_e_complete"
-                elif entry["id"] == "ending_a_epilogue" and room.ending_triggered is None:
-                    room.ending_triggered = self.resolve_final_ending(room)
+                proposed_next_scene = self._apply_dialogue_unlocks(room, entry)
+                if entry["id"] == "b_ending_to_act_c":
+                    farewell_ev = self._build_wichai_farewell_event(room)
+                    self.append_log(room, entry["speaker"], entry["text"], kind="dialogue")
+                    ending_ev = self._build_audio_payload(
+                        dialogue_id=entry["id"],
+                        speaker=entry["speaker"],
+                        text=entry["text"],
+                        mode="script",
+                    )
+                    if farewell_ev is not None:
+                        primary_event = farewell_ev
+                        queued_events.append(ending_ev)
+                    else:
+                        primary_event = ending_ev
+                    if room.ending_triggered is None:
+                        room.ending_triggered = "act_b_complete"
+                else:
+                    self.append_log(room, entry["speaker"], entry["text"], kind="dialogue")
+                    primary_event = self._build_audio_payload(
+                        dialogue_id=entry["id"],
+                        speaker=entry["speaker"],
+                        text=entry["text"],
+                        mode="script",
+                    )
+                    if entry["id"] == "a3_ending_true" and room.ending_triggered is None:
+                        room.ending_triggered = "act_a_complete"
+                    elif entry["id"] == "c_ending_to_act_d" and room.ending_triggered is None:
+                        room.ending_triggered = "act_c_complete"
+                    elif entry["id"] == "d_ending_to_act_e" and room.ending_triggered is None:
+                        room.ending_triggered = "act_d_complete"
+                    elif entry["id"] == "e_ending_to_act_f" and room.ending_triggered is None:
+                        room.ending_triggered = "act_e_complete"
+                    elif entry["id"] == "ending_a_epilogue" and room.ending_triggered is None:
+                        room.ending_triggered = self.resolve_final_ending(room)
         elif bypass_primary_event is not None:
             primary_event = bypass_primary_event
             needs_live_tts = False
@@ -3188,8 +3333,9 @@ class RoomManager:
                 elif default_speaker in allowed_trust_npcs:
                     target_npc = default_speaker
             if target_npc:
-                cur = room.npc_trust.get(target_npc, 0)
-                room.npc_trust[target_npc] = max(-3, min(5, cur + delta))
+                canon_npc = self._canonical_trust_npc(target_npc) or target_npc
+                cur = room.npc_trust.get(canon_npc, 0)
+                room.npc_trust[canon_npc] = max(-3, min(5, cur + delta))
 
         if updates.board_node and updates.board_node in self.repo.board_nodes_by_id:
             node = self.repo.board_nodes_by_id[updates.board_node]
@@ -3300,6 +3446,7 @@ class RoomManager:
             "live_tts_speaker": live_tts_speaker,
             "live_tts_text": live_tts_text,
             "bypassed_roll": bypassed_roll,
+            "trust_refused": trust_refused,
         }
 
     def resolve_final_ending(self, room: RoomState) -> str:
@@ -3777,6 +3924,7 @@ class RoomManager:
                 {
                     "text": txt,
                     "is_deep": False,
+                    "badge": "",
                     "requires_clues": [],
                     "requires_items": [],
                 }
@@ -3801,10 +3949,25 @@ class RoomManager:
                 {
                     "text": txt,
                     "is_deep": True,
+                    "badge": str(dp.get("badge") or "เบาะแสปลดล็อก"),
                     "requires_clues": list(dp.get("requires_clues") or []),
                     "requires_items": list(dp.get("requires_items") or []),
                 }
             )
+
+        if any(int(room.npc_trust.get(npc, 0)) <= -1 for npc in self._scene_trust_npcs(room.current_scene)):
+            repair_txt = "ใจเย็น ๆ นะครับ พวกเรามาช่วยจริง ๆ ขอโทษที่เมื่อกี้ถามแรงไป"
+            if repair_txt not in seen_texts:
+                seen_texts.add(repair_txt)
+                visible.append(
+                    {
+                        "text": repair_txt,
+                        "is_deep": True,
+                        "badge": "กู้ความไว้ใจ",
+                        "requires_clues": [],
+                        "requires_items": [],
+                    }
+                )
         return visible
 
     def present_evidence(
@@ -3849,8 +4012,9 @@ class RoomManager:
                 if self._grant_item(room, iid):
                     unlocked_items.append(iid)
             for npc, delta in (reaction.get("trust_delta") or {}).items():
-                cur = room.npc_trust.get(npc, 0)
-                room.npc_trust[npc] = max(-3, min(5, cur + int(delta)))
+                canon_npc = self._canonical_trust_npc(npc) or npc
+                cur = room.npc_trust.get(canon_npc, 0)
+                room.npc_trust[canon_npc] = max(-3, min(5, cur + int(delta)))
 
             note_th = str(reaction.get("note_th") or "").strip()
             did = reaction.get("dialogue_id")
@@ -4191,18 +4355,249 @@ class RoomManager:
 
         return {"result": result, "events": events, "ending": room.ending_triggered}
 
+    EXIT_NODE_IDS: set[str] = {
+        "headman_house",
+        "road_to_don_house",
+        "c_to_act_d_gate",
+        "d_to_act_e_house",
+        "e_to_act_f_ritual",
+    }
+
+    def _scene_trust_npcs(self, scene_id: str) -> list[str]:
+        scene_cfg = self.repo.get_scene(scene_id) or {}
+        out: list[str] = []
+        for npc in scene_cfg.get("npcs", []):
+            name = npc.get("name") if isinstance(npc, dict) else None
+            canon = self._canonical_trust_npc(name)
+            if canon and canon not in out:
+                out.append(canon)
+        fallback_by_act = {
+            "A": ["ประเสริฐ"],
+            "B": ["วิชัย", "ต้น"],
+            "C": ["ยายบุญมี"],
+            "D": ["แม่แก้ว"],
+            "E": ["ดล", "วิชัย"],
+            "F": ["แม่แก้ว", "ประเสริฐ"],
+        }
+        for fallback_npc in fallback_by_act.get(self.act_for_scene(scene_id), []):
+            if fallback_npc not in out:
+                out.append(fallback_npc)
+        return out
+
+    def try_repair_scene_npc_trust(self, room: RoomState, player_text: str) -> Optional[str]:
+        """Allow polite/apologetic dialogue to recover distrusted NPCs up to neutral (0)."""
+        clean = str(player_text or "").strip().lower()
+        if not clean:
+            return None
+        keywords = (self.repo.npc_trust_rules or {}).get("recovery_keywords") or []
+        if not any(k in clean for k in keywords):
+            return None
+        for npc_name in self._scene_trust_npcs(room.current_scene):
+            cur = int(room.npc_trust.get(npc_name, 0))
+            if cur < 0:
+                new_val = min(0, cur + 1)
+                room.npc_trust[npc_name] = new_val
+                msg = f"{npc_name} ท่าทีอ่อนลงหลังรับฟังคำอธิบายอย่างใจเย็น (ความไว้ใจ +1 เป็น {new_val})"
+                self.append_log(room, "ระบบ", msg, kind="system")
+                return msg
+        return None
+
+    def connected_players(self, room: RoomState) -> list[PlayerInfo]:
+        return [p for p in room.players.values() if p.connected]
+
+    def _prune_board_pings(self, room: RoomState, now: Optional[float] = None) -> list[dict[str, Any]]:
+        ts = now if now is not None else time.time()
+        room.board_pings = [p for p in room.board_pings if float(p.get("expires_at", 0)) > ts]
+        return list(room.board_pings)
+
+    def ping_board_node(
+        self,
+        room_code: str,
+        sid: str,
+        node_id: Optional[str] = None,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบข้อมูลผู้เล่นในห้อง")
+
+        now = time.time()
+        current_act = self.act_for_scene(room.current_scene)
+        px: float
+        py: float
+        target_name = ""
+        norm_node_id = str(node_id or "").strip() or None
+        if norm_node_id:
+            node = self.repo.board_nodes_by_id.get(norm_node_id)
+            if not node or node.get("act", "A") != current_act:
+                raise ValueError("ไม่พบจุดแผนที่นี้ในบทปัจจุบัน")
+            px = float(node["x"])
+            py = float(node["y"])
+            target_name = str(node.get("name") or norm_node_id)
+        elif x is not None and y is not None:
+            px = max(4.0, min(96.0, float(x)))
+            py = max(4.0, min(96.0, float(y)))
+            target_name = "จุดที่ชี้บนแผนที่"
+        else:
+            raise ValueError("กรุณาเลือกตำแหน่งหรือหมุดที่ต้องการปัก Ping")
+
+        self._prune_board_pings(room, now)
+        room.board_pings = [p for p in room.board_pings if p.get("player_id") != player.public_id]
+        ping_entry = {
+            "id": f"ping_{secrets.token_hex(4)}",
+            "act": current_act,
+            "node_id": norm_node_id,
+            "target_name": target_name,
+            "x": round(px, 2),
+            "y": round(py, 2),
+            "note": str(note or "").strip()[:80],
+            "player_id": player.public_id,
+            "player_name": player.name,
+            "role_name": player.role_name,
+            "created_at": now,
+            "expires_at": now + 10.0,
+        }
+        room.board_pings.append(ping_entry)
+        room.last_activity_at = now
+        return ping_entry
+
+    def _serialize_active_vote(self, room: RoomState, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        ts = now if now is not None else time.time()
+        v = room.active_vote
+        if not v:
+            return None
+        if float(v.get("expires_at", 0)) <= ts:
+            room.active_vote = None
+            return None
+        connected_ids = [p.public_id for p in self.connected_players(room)]
+        total = max(1, len(connected_ids))
+        required = (total // 2) + 1
+        votes_clean = {pid: ch for pid, ch in (v.get("votes") or {}).items() if pid in connected_ids}
+        v["votes"] = votes_clean
+        yes_count = sum(1 for ch in votes_clean.values() if ch == "yes")
+        no_count = sum(1 for ch in votes_clean.values() if ch == "no")
+        return {
+            "id": v["id"],
+            "action_type": v["action_type"],
+            "payload": dict(v.get("payload") or {}),
+            "label": v["label"],
+            "initiated_by_id": v["initiated_by_id"],
+            "initiated_by_name": v["initiated_by_name"],
+            "yes_count": yes_count,
+            "no_count": no_count,
+            "required": required,
+            "total": total,
+            "votes": dict(votes_clean),
+            "expires_at": v["expires_at"],
+        }
+
+    def _evaluate_party_vote(self, room: RoomState) -> dict[str, Any]:
+        snap = self._serialize_active_vote(room)
+        if not snap:
+            return {"status": "none", "vote": None}
+        total = snap["total"]
+        required = snap["required"]
+        max_no_to_fail = total - required + 1
+        if snap["yes_count"] >= required:
+            v_done = dict(snap)
+            room.active_vote = None
+            self.append_log(room, "ระบบ", f"มติทีมผ่านเอกฉันท์/เสียงข้างมาก: {v_done['label']}", kind="system")
+            return {"status": "passed", "vote": v_done}
+        if snap["no_count"] >= max_no_to_fail:
+            v_rej = dict(snap)
+            room.active_vote = None
+            self.append_log(room, "ระบบ", f"ทีมยังไม่พร้อม — ยกเลิก: {v_rej['label']}", kind="system")
+            return {"status": "rejected", "vote": v_rej}
+        return {"status": "pending", "vote": snap}
+
+    def start_party_vote(
+        self,
+        room_code: str,
+        sid: str,
+        action_type: str,
+        payload: dict[str, Any],
+        label: str,
+    ) -> dict[str, Any]:
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบข้อมูลผู้เล่นในห้อง")
+
+        connected = self.connected_players(room)
+        if len(connected) <= 1:
+            return {"status": "passed", "immediate": True, "vote": None}
+
+        existing = self._serialize_active_vote(room)
+        if existing:
+            if existing["action_type"] == action_type and existing["payload"] == (payload or {}):
+                return self.cast_party_vote(room_code, sid, "yes")
+            raise ValueError(f"กำลังมีการโหวต '{existing['label']}' ค้างอยู่ กรุณาโหวตหรือยกเลิกรายการเดิมก่อน")
+
+        now = time.time()
+        room.active_vote = {
+            "id": f"vote_{secrets.token_hex(4)}",
+            "action_type": action_type,
+            "payload": dict(payload or {}),
+            "label": str(label or action_type),
+            "initiated_by_id": player.public_id,
+            "initiated_by_name": player.name,
+            "votes": {player.public_id: "yes"},
+            "created_at": now,
+            "expires_at": now + 45.0,
+        }
+        room.last_activity_at = now
+        self.append_log(room, "ระบบ", f"{player.name} เสนอโหวตทีม: {room.active_vote['label']}", kind="system")
+        res = self._evaluate_party_vote(room)
+        res["immediate"] = False
+        return res
+
+    def cast_party_vote(self, room_code: str, sid: str, choice: str) -> dict[str, Any]:
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบข้อมูลผู้เล่นในห้อง")
+        snap = self._serialize_active_vote(room)
+        if not snap or not room.active_vote:
+            raise ValueError("ขณะนี้ไม่มีการโหวตที่รอผลอยู่")
+
+        norm = "yes" if str(choice or "").strip().lower() in {"yes", "ready", "agree", "1", "true"} else "no"
+        room.active_vote["votes"][player.public_id] = norm
+        room.last_activity_at = time.time()
+        return self._evaluate_party_vote(room)
+
+    def cancel_party_vote(self, room_code: str, sid: str) -> dict[str, Any]:
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบข้อมูลผู้เล่นในห้อง")
+        snap = self._serialize_active_vote(room)
+        if not snap or not room.active_vote:
+            raise ValueError("ไม่มีการโหวตที่กำลังดำเนินการอยู่")
+        initiator_connected = any(p.public_id == snap["initiated_by_id"] and p.connected for p in room.players.values())
+        if initiator_connected and player.public_id != snap["initiated_by_id"]:
+            raise ValueError(f"มีเพียงผู้เสนอโหวต ({snap['initiated_by_name']}) ที่ยกเลิกได้")
+        room.active_vote = None
+        self.append_log(room, "ระบบ", f"{player.name} ยกเลิกการโหวต: {snap['label']}", kind="system")
+        return {"status": "cancelled", "vote": snap}
+
+    def reevaluate_vote_on_leave(self, room: RoomState) -> Optional[dict[str, Any]]:
+        if not room.active_vote:
+            return None
+        res = self._evaluate_party_vote(room)
+        if res.get("status") in {"passed", "rejected"}:
+            return res
+        return None
+
     def serialize_public_state(self, room: RoomState) -> dict[str, Any]:
         """Return strictly spoiler-free room snapshot for clients (never leaks other players' tokens or private whispers)."""
         self._expire_stale_mic_lock(room)
+        now = time.time()
         current_act = self.act_for_scene(room.current_scene)
         scene_cfg = self.repo.get_scene(room.current_scene) or {}
-        exit_node_ids = {
-            "headman_house",
-            "road_to_don_house",
-            "c_to_act_d_gate",
-            "d_to_act_e_house",
-            "e_to_act_f_ritual",
-        }
+        exit_node_ids = self.EXIT_NODE_IDS
         board_nodes = [
             {
                 "id": n["id"],
@@ -4345,6 +4740,14 @@ class RoomManager:
             "clues_found": clues,
             "case_flags": sorted(room.case_flags),
             "npc_trust": dict(room.npc_trust),
+            "npc_trust_effects": {
+                npc: self.compute_trust_dc_adjustment(room, npc)
+                for npc in ("ประเสริฐ", "วิชัย", "ต้น", "ยายบุญมี", "แม่แก้ว", "ดล")
+            },
+            "board_pings": [
+                p for p in self._prune_board_pings(room, now) if p.get("act") == current_act
+            ],
+            "active_vote": self._serialize_active_vote(room, now),
             "pending_check": room.pending_check,
             "resolved_checks": room.resolved_checks,
             "ending": ending_obj,

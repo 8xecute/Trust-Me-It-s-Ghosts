@@ -232,6 +232,38 @@
         g.connect(this.sfxGain);
         osc.start(now);
         osc.stop(now + 0.56);
+        return;
+      }
+
+      if (kind === "map_ping") {
+        [880, 1174.66].forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(f, now + idx * 0.09);
+          g.gain.setValueAtTime(0.12, now + idx * 0.09);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.24);
+          osc.connect(g);
+          g.connect(this.sfxGain);
+          osc.start(now + idx * 0.09);
+          osc.stop(now + idx * 0.09 + 0.26);
+        });
+        return;
+      }
+
+      if (kind === "vote_chime") {
+        [587.33, 783.99].forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(f, now + idx * 0.11);
+          g.gain.setValueAtTime(0.11, now + idx * 0.11);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.28);
+          osc.connect(g);
+          g.connect(this.sfxGain);
+          osc.start(now + idx * 0.11);
+          osc.stop(now + idx * 0.11 + 0.3);
+        });
       }
     }
   }

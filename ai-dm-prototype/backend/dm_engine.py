@@ -1456,6 +1456,20 @@ class AIDMEngine:
                         reason="local_fallback_combine",
                     )
 
+        if any(k in text for k in ("ขอโทษ", "ใจเย็น", "เข้าใจ", "ไม่ได้กล่าวหา", "ไม่ได้มาจับผิด")):
+            default_speaker = room_manager.default_speaker_for_scene(scene)
+            filler_obj = room_manager.repo.default_filler_for_speaker(default_speaker)
+            return DMDecision(
+                mode="improvise",
+                character=default_speaker,
+                filler_audio_id=filler_obj["id"] if filler_obj else None,
+                improvised_text=(
+                    f"{default_speaker} ชะงักฟังน้ำเสียงที่เย็นลงของคุณแล้วถอนหายใจเบา ๆ — "
+                    "บรรยากาศตึงเครียดเริ่มผ่อนคลายลง ลองถามประเด็นที่ต้องการอีกครั้งได้"
+                ),
+                reason="local_fallback_trust_repair",
+            )
+
         guideline = room_manager.compute_guideline_snapshot(room)
         pending_main = next(
             (l for l in guideline.get("leads", []) if l.get("kind") == "main" and not l.get("done")),

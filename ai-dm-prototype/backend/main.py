@@ -518,6 +518,9 @@ async def _process_player_turn(room: RoomState, sid: str, player_name: str, text
             room=room.room_code,
         )
         try:
+            repair_msg = room_manager.try_repair_scene_npc_trust(room, text)
+            if repair_msg:
+                await sio.emit("system:notice", {"message": repair_msg}, room=room.room_code)
             decision, used_fallback = await dm_engine.decide_turn(
                 room, room_manager, player_name, text
             )
@@ -641,6 +644,24 @@ async def disconnect(sid: str) -> None:
         else:
             usage_tracker.pop_socket_client(sid)
         await _emit_room_state(room)
+        if room.active_vote:
+            vote_res = room_manager.reevaluate_vote_on_leave(room)
+            if vote_res:
+                await sio.emit(
+                    "system:notice",
+                    {"message": f"สมาชิกออกจากการเชื่อมต่อ — {vote_res['vote']['label']} ({vote_res['status']})"},
+                    room=room.room_code,
+                )
+                if vote_res["status"] == "passed":
+                    await _execute_voted_action(
+                        room,
+                        sid,
+                        player.name if player else "ทีม",
+                        vote_res["vote"]["action_type"],
+                        vote_res["vote"].get("payload") or {},
+                    )
+                else:
+                    await _emit_room_state(room)
         if mic_released:
             await _drain_input_queue(room)
         if room.combat and room.combat.active and room_manager.check_ready_for_ghost_turn(room):
@@ -677,6 +698,24 @@ async def on_room_leave(sid: str, _data: dict[str, Any] | None = None) -> None:
                 kind="system",
             )
         await _emit_room_state(room)
+        if room.active_vote:
+            vote_res = room_manager.reevaluate_vote_on_leave(room)
+            if vote_res:
+                await sio.emit(
+                    "system:notice",
+                    {"message": f"สมาชิกออกจากห้อง — {vote_res['vote']['label']} ({vote_res['status']})"},
+                    room=room.room_code,
+                )
+                if vote_res["status"] == "passed":
+                    await _execute_voted_action(
+                        room,
+                        sid,
+                        player.name if player else "ทีม",
+                        vote_res["vote"]["action_type"],
+                        vote_res["vote"].get("payload") or {},
+                    )
+                else:
+                    await _emit_room_state(room)
         if mic_released:
             await _drain_input_queue(room)
         if room.combat and room.combat.active and room_manager.check_ready_for_ghost_turn(room):
@@ -1146,6 +1185,130 @@ async def on_dice_roll(sid: str, _data: dict[str, Any] | None = None) -> None:
     await _emit_room_state(room)
 
 
+async def _execute_voted_action(
+    room: RoomState,
+    sid: str,
+    actor_name: str,
+    action_type: str,
+    payload: dict[str, Any],
+) -> None:
+    if action_type in {"board_exit", "start_combat"} and payload.get("node_id"):
+        node_id = str(payload["node_id"])
+        try:
+            result = room_manager.move_board_node(room.room_code, node_id, actor_name)
+        except ValueError as exc:
+            await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+            return
+        if room.combat and room.combat.active and node_id == "banana_grove_edge":
+            usage_tracker.record_combat_start(room.room_code, actor_name)
+            logger.info("[USAGE] COMBAT_START | room=%s | by=%s", room.room_code, actor_name)
+        else:
+            _record_ending_once(room)
+        await _emit_room_state(room)
+        for ev in result["events"]:
+            await sio.emit("dm:audio", ev, room=room.room_code)
+        return
+
+    if action_type == "start_combat":
+        if room.combat and room.combat.active:
+            return
+        if room.ending_triggered:
+            room.ending_triggered = None
+            setattr(room, "_usage_ending_logged", None)
+        scene_upper = (room.current_scene or "A1").upper()
+        enc_id = (
+            "KAEW_FINAL_BOSS"
+            if scene_upper.startswith("F")
+            else ("KAEW_SHIELDED_SHADOW" if scene_upper in {"D3", "D4"} else "DROWNED_ECHO")
+        )
+        events = room_manager.start_combat(room.room_code, return_scene=room.current_scene, encounter_id=enc_id)
+        usage_tracker.record_combat_start(room.room_code, actor_name)
+        logger.info("[USAGE] COMBAT_START | room=%s | by=%s", room.room_code, actor_name)
+        await _emit_room_state(room)
+        for ev in events:
+            await sio.emit("dm:audio", ev, room=room.room_code)
+        return
+
+    if action_type == "advance_act":
+        target_act = str(payload.get("act") or "B").strip().upper()
+        if target_act not in {"B", "C", "D", "E", "F"}:
+            target_act = "B"
+        await _handle_advance_act(room, target_act)
+
+
+@sio.on("board:ping")
+async def on_board_ping(sid: str, data: dict[str, Any] | None = None) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    d = data or {}
+    try:
+        ping = room_manager.ping_board_node(
+            room.room_code,
+            sid,
+            node_id=d.get("node_id"),
+            x=d.get("x"),
+            y=d.get("y"),
+            note=str(d.get("note") or ""),
+        )
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    await sio.emit("board:pinged", ping, room=room.room_code)
+    await sio.emit(
+        "system:notice",
+        {"message": f"{ping['player_name']} ปักหมุดนำทางที่ \"{ping['target_name']}\""},
+        room=room.room_code,
+    )
+
+
+@sio.on("vote:cast")
+async def on_vote_cast(sid: str, data: dict[str, Any] | None = None) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    player = room_manager.get_player_by_sid(sid)
+    if not room:
+        return
+    choice = str((data or {}).get("choice") or "yes")
+    try:
+        res = room_manager.cast_party_vote(room.room_code, sid, choice)
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+
+    v = res.get("vote") or {}
+    if res["status"] == "passed":
+        await sio.emit("system:notice", {"message": f"ทีมพร้อมดำเนินการ: {v.get('label', '')}"}, room=room.room_code)
+        await _execute_voted_action(
+            room,
+            sid,
+            player.name if player else "ทีม",
+            v["action_type"],
+            v.get("payload") or {},
+        )
+        return
+    if res["status"] == "rejected":
+        await sio.emit("system:notice", {"message": f"เสียงโหวตยังไม่พร้อม — ยกเลิก: {v.get('label', '')}"}, room=room.room_code)
+    await _emit_room_state(room)
+
+
+@sio.on("vote:cancel")
+async def on_vote_cancel(sid: str, _data: dict[str, Any] | None = None) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    try:
+        res = room_manager.cancel_party_vote(room.room_code, sid)
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    await sio.emit(
+        "system:notice",
+        {"message": f"ยกเลิกการโหวตแล้ว: {(res.get('vote') or {}).get('label', '')}"},
+        room=room.room_code,
+    )
+    await _emit_room_state(room)
+
+
 @sio.on("board:move")
 async def on_board_move(sid: str, data: dict[str, Any]) -> None:
     room = room_manager.get_room_by_sid(sid)
@@ -1154,21 +1317,29 @@ async def on_board_move(sid: str, data: dict[str, Any]) -> None:
         return
     node_id = str(data.get("node_id") or "")
     actor_name = player.name if player else "ผู้สืบสวน"
-    try:
-        result = room_manager.move_board_node(room.room_code, node_id, actor_name)
-    except ValueError as exc:
-        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
-        return
 
-    if room.combat and room.combat.active and node_id == "banana_grove_edge":
-        usage_tracker.record_combat_start(room.room_code, actor_name)
-        logger.info("[USAGE] COMBAT_START | room=%s | by=%s", room.room_code, actor_name)
-    else:
-        _record_ending_once(room)
+    node = room_manager.repo.board_nodes_by_id.get(node_id)
+    if node and room_manager._is_board_node_unlocked(room, node) and node.get("act", "A") == room_manager.act_for_scene(room.current_scene):
+        is_exit = node_id in room_manager.EXIT_NODE_IDS
+        is_grove_danger = node_id == "banana_grove_edge" and room.current_scene == "A3" and not room.ending_triggered
+        if (is_exit or is_grove_danger) and not (room.combat and room.combat.active) and len(room_manager.connected_players(room)) >= 2:
+            vote_type = "start_combat" if is_grove_danger else "board_exit"
+            vote_label = (
+                "เข้าสู่ปากทางสวนกล้วย (อาจเกิดการปะทะ)"
+                if is_grove_danger
+                else f"เคลื่อนย้ายทีมไป '{node['name']}' (ข้ามบทถัดไป)"
+            )
+            try:
+                v_res = room_manager.start_party_vote(room.room_code, sid, vote_type, {"node_id": node_id}, vote_label)
+            except ValueError as exc:
+                await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+                return
+            if v_res["status"] == "pending":
+                await sio.emit("system:notice", {"message": f"{actor_name} เสนอโหวตทีม: {vote_label}"}, room=room.room_code)
+                await _emit_room_state(room)
+                return
 
-    await _emit_room_state(room)
-    for ev in result["events"]:
-        await sio.emit("dm:audio", ev, room=room.room_code)
+    await _execute_voted_action(room, sid, actor_name, "board_exit", {"node_id": node_id})
 
 
 @sio.on("dossier:inspect")
@@ -1287,22 +1458,20 @@ async def on_combat_start_demo(sid: str, _data: dict[str, Any] | None = None) ->
         return
     if room.combat and room.combat.active:
         return
-    if room.ending_triggered:
-        room.ending_triggered = None
-        setattr(room, "_usage_ending_logged", None)
-    scene_upper = (room.current_scene or "A1").upper()
-    enc_id = (
-        "KAEW_FINAL_BOSS"
-        if scene_upper.startswith("F")
-        else ("KAEW_SHIELDED_SHADOW" if scene_upper in {"D3", "D4"} else "DROWNED_ECHO")
-    )
-    events = room_manager.start_combat(room.room_code, return_scene=room.current_scene, encounter_id=enc_id)
     actor_name = player.name if player else "ผู้สืบสวน"
-    usage_tracker.record_combat_start(room.room_code, actor_name)
-    logger.info("[USAGE] COMBAT_START | room=%s | by=%s", room.room_code, actor_name)
-    await _emit_room_state(room)
-    for ev in events:
-        await sio.emit("dm:audio", ev, room=room.room_code)
+    if len(room_manager.connected_players(room)) >= 2:
+        try:
+            v_res = room_manager.start_party_vote(
+                room.room_code, sid, "start_combat", {}, "เริ่มฉากเผชิญหน้า / เข้าสู่การต่อสู้"
+            )
+        except ValueError as exc:
+            await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+            return
+        if v_res["status"] == "pending":
+            await sio.emit("system:notice", {"message": f"{actor_name} ขอ Ready Check เพื่อเข้าสู้"}, room=room.room_code)
+            await _emit_room_state(room)
+            return
+    await _execute_voted_action(room, sid, actor_name, "start_combat", {})
 
 
 @sio.on("combat:action")
@@ -1348,19 +1517,47 @@ async def _handle_advance_act(room: RoomState, target_act: str) -> None:
 @sio.on("room:advance_act_b")
 async def on_room_advance_act_b(sid: str, _data: dict[str, Any] | None = None) -> None:
     room = room_manager.get_room_by_sid(sid)
+    player = room_manager.get_player_by_sid(sid)
     if not room:
         return
+    if len(room_manager.connected_players(room)) >= 2:
+        try:
+            v_res = room_manager.start_party_vote(room.room_code, sid, "advance_act", {"act": "B"}, "พร้อมข้ามเข้าสู่ ACT B")
+        except ValueError as exc:
+            await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+            return
+        if v_res["status"] == "pending":
+            await sio.emit("system:notice", {"message": f"{player.name if player else 'ทีม'} เสนอโหวตไปต่อ ACT B"}, room=room.room_code)
+            await _emit_room_state(room)
+            return
     await _handle_advance_act(room, "B")
 
 
 @sio.on("room:advance_act")
 async def on_room_advance_act(sid: str, data: dict[str, Any] | None = None) -> None:
     room = room_manager.get_room_by_sid(sid)
+    player = room_manager.get_player_by_sid(sid)
     if not room:
         return
     target_act = str((data or {}).get("act") or "B").strip().upper()
     if target_act not in {"B", "C", "D", "E", "F"}:
         target_act = "B"
+    if len(room_manager.connected_players(room)) >= 2:
+        try:
+            v_res = room_manager.start_party_vote(
+                room.room_code, sid, "advance_act", {"act": target_act}, f"พร้อมเดินเรื่องต่อเข้าสู่ ACT {target_act}"
+            )
+        except ValueError as exc:
+            await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+            return
+        if v_res["status"] == "pending":
+            await sio.emit(
+                "system:notice",
+                {"message": f"{player.name if player else 'ทีม'} เสนอโหวตไปต่อ ACT {target_act}"},
+                room=room.room_code,
+            )
+            await _emit_room_state(room)
+            return
     await _handle_advance_act(room, target_act)
 
 
