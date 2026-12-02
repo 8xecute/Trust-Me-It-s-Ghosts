@@ -1793,8 +1793,8 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
     engine = AIDMEngine()
     scenes = repo.scenes if isinstance(repo.scenes, dict) else {s["id"]: s for s in repo.scenes}
 
-    # 1. Every quick_prompt across Acts A-F never falls into local_fallback_generic;
-    #    every non-check, non-combat prompt across Acts A-F resolves to mode='script' with cached .wav on disk.
+    # 1. Every quick_prompt and deep_quick_prompt across Acts A-F never falls into local_fallback_generic;
+    #    every non-check, non-combat, non-inspect prompt resolves to mode='script' with cached .wav on disk.
     for scene_id, scene in scenes.items():
         for idx, qp in enumerate(scene.get("quick_prompts", [])):
             mgr = RoomManager(repo)
@@ -1806,12 +1806,40 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
 
             is_check = dec.requested_check_id is not None or "_missing_requires" in (dec.reason or "")
             is_combat = bool(dec.state_updates and dec.state_updates.start_combat) or dec.action_kind == "combat"
-            if not is_check and not is_combat:
+            is_inspect = dec.action_kind == "inspect"
+            if not is_check and not is_combat and not is_inspect:
                 assert dec.mode == "script" and dec.selected_audio_id, (
                     f"{scene_id}[{idx}] should resolve to scripted dialogue: {dec}"
                 )
                 url = repo.resolve_audio_url(dec.selected_audio_id)
                 assert url is not None, f"{scene_id}[{idx}] ({dec.selected_audio_id}) missing WAV"
+                assert (PROTO_DIR / "audio_assets" / url.removeprefix("/audio_assets/")).exists()
+
+        for d_idx, dp in enumerate(scene.get("deep_quick_prompts", [])):
+            qp = dp["text"]
+            mgr = RoomManager(repo)
+            room, _, _ = mgr.add_player(f"DQ_{scene_id}_{d_idx}", "s1", "เอก", "investigator", start_act=scene_id[0])
+            room.started = True
+            room.current_scene = scene_id
+            for cid in dp.get("requires_clues", []):
+                if cid not in room.clues_found:
+                    room.clues_found.append(cid)
+            for iid in dp.get("requires_items", []):
+                if iid not in room.inventory:
+                    room.inventory.append(iid)
+            visible_texts = [p["text"] for p in mgr.get_visible_quick_prompts(room)]
+            assert qp in visible_texts, f"{scene_id} deep[{d_idx}] not visible even with reqs"
+            dec = engine._local_fallback_decision(room, mgr, qp)
+            assert dec.reason != "local_fallback_generic", f"{scene_id} deep[{d_idx}] fell back to generic: {qp}"
+            is_check = dec.requested_check_id is not None or "_missing_requires" in (dec.reason or "")
+            is_combat = bool(dec.state_updates and dec.state_updates.start_combat) or dec.action_kind == "combat"
+            is_inspect = dec.action_kind == "inspect"
+            if not is_check and not is_combat and not is_inspect:
+                assert dec.mode == "script" and dec.selected_audio_id, (
+                    f"{scene_id} deep[{d_idx}] should resolve to scripted dialogue: {dec}"
+                )
+                url = repo.resolve_audio_url(dec.selected_audio_id)
+                assert url is not None, f"{scene_id} deep[{d_idx}] ({dec.selected_audio_id}) missing WAV"
                 assert (PROTO_DIR / "audio_assets" / url.removeprefix("/audio_assets/")).exists()
 
     # Verify previously collided quick_prompt routes
@@ -1823,7 +1851,7 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
         return engine._local_fallback_decision(r, mgr, scenes[scene_id]["quick_prompts"][idx])
 
     assert _eval_qp("A3", 1).selected_audio_id == "a3_qa_why_not_grove"
-    d_b2 = _eval_qp("B2", 3)
+    d_b2 = _eval_qp("B2", 2)
     assert d_b2.selected_audio_id == "b2_return_to_b1"
     assert d_b2.state_updates and d_b2.state_updates.current_scene == "B1"
     assert _eval_qp("B3", 0).selected_audio_id == "b3_inspect_frame_droplet"
@@ -1868,3 +1896,133 @@ def test_quick_prompts_scripted_audio_coverage_and_locked_act_start() -> None:
         main_mod.sio.emit = orig_emit  # type: ignore[assignment]
         mgr.remove_player("sid_locked_act")
         mgr.rooms.pop("LOCKACT01", None)
+
+
+def test_five_gameplay_upgrades_end_to_end() -> None:
+    repo = ScenarioRepository()
+    mgr = RoomManager(repo)
+
+    # 1. Broad + Clue-Gated Dynamic Quick Prompts
+    room, p1, _ = mgr.add_player("UPG1", "s_inv", "เอก", "investigator", start_act="A")
+    _, p2, _ = mgr.add_player("UPG1", "s_med", "มุก", "medium", start_act="A")
+    room.started = True
+
+    base_prompts = [p for p in mgr.get_visible_quick_prompts(room) if not p["is_deep"]]
+    deep_before = [p for p in mgr.get_visible_quick_prompts(room) if p["is_deep"]]
+    assert len(base_prompts) >= 3
+    assert deep_before == []
+
+    mgr._grant_clue(room, "prasert_nervous_clue")
+    deep_after = [p for p in mgr.get_visible_quick_prompts(room) if p["is_deep"]]
+    assert any("หลบตา" in p["text"] for p in deep_after)
+
+    # 2. Authentic Evidence Viewer + present_evidence (no reaction spoilers leaked publicly)
+    assert set(repo.items_catalog.keys()).issubset(set(repo.evidence_documents.keys()))
+    room_e, pe1, _ = mgr.add_player("UPG_EV", "s_ev", "เอก", "investigator", start_act="E")
+    room_e.started = True
+    room_e.current_scene = "E5"
+    mgr._grant_item(room_e, "wichai_debt_docs")
+    pub_ev = mgr.serialize_public_state(room_e)
+    inv_doc = next(it["doc"] for it in pub_ev["inventory"] if it["id"] == "wichai_debt_docs")
+    assert inv_doc["can_present_here"] is True
+    assert "present_reactions" not in inv_doc
+
+    ev_res = mgr.present_evidence("UPG_EV", "s_ev", "wichai_debt_docs")
+    assert ev_res["used_reaction"] is True
+    assert "wichai_debt_evidence" in room_e.clues_found
+    assert any(ev.get("dialogue_id") == "e5_qa_confess_motive" for ev in ev_res["events"])
+
+    # 3. Private Role Whispers (never leaked in serialize_public_state; only shared on demand)
+    pub_a = mgr.serialize_public_state(room)
+    assert pub_a["shared_whispers"] == []
+    assert "role_whispers" not in pub_a
+
+    inv_whispers = mgr.get_player_whispers(room, p1.player_token)
+    med_whispers = mgr.get_player_whispers(room, p2.player_token)
+    assert inv_whispers["whispers"] and med_whispers["whispers"]
+    assert {w["id"] for w in inv_whispers["whispers"]}.isdisjoint(
+        {w["id"] for w in med_whispers["whispers"]}
+    )
+
+    with pytest.raises(ValueError):
+        mgr.share_whisper("UPG1", "s_med", inv_whispers["whispers"][0]["id"])
+
+    share_res = mgr.share_whisper("UPG1", "s_inv", inv_whispers["whispers"][0]["id"])
+    assert share_res["already_shared"] is False
+    pub_a_shared = mgr.serialize_public_state(room)
+    assert len(pub_a_shared["shared_whispers"]) == 1
+
+    # 4. Post-Combat Recovery + 1/Act Team Short Rest + Driver Bonus
+    room_c, pc1, _ = mgr.add_player("UPG_REC", "s_rec1", "หมอ", "ritualist")
+    _, pc2, _ = mgr.add_player("UPG_REC", "s_rec2", "ต้นขับ", "driver")
+    _, pc3, _ = mgr.add_player("UPG_REC", "s_rec3", "มุก", "medium")
+    mgr.start_combat("UPG_REC", return_scene="A3")
+    pc1.hp = 1
+    pc1.sanity = 2
+    pc1.focus = 0
+    pc1.statuses = ["SHAKEN"]
+    assert room_c.combat is not None
+    room_c.combat.soothe_progress = 2
+    win_c = mgr.perform_combat_action("UPG_REC", "s_rec3", "role_skill")
+    assert room_c.combat is None
+    assert win_c.get("recovery_notice")
+    assert pc1.hp == 6 and pc1.sanity == 4 and pc1.focus == 2 and pc1.statuses == []
+
+    # Now take some damage outside combat in ACT B and test team short rest + driver bonus (+7 HP, +3 San)
+    mgr.advance_to_act("UPG_REC", "B")
+    room_c.ending_triggered = None
+    pc1.hp = 3
+    pc1.sanity = 3
+    pc1.focus = 1
+    rest_res = mgr.party_short_rest("UPG_REC", "s_rec2")
+    assert rest_res["has_driver_bonus"] is True
+    assert rest_res["hp_gain"] == 7 and rest_res["sanity_gain"] == 3
+    assert pc1.hp == 10 and pc1.sanity == 6 and pc1.focus == 3
+    with pytest.raises(ValueError, match="ใช้สิทธิ์พัก"):
+        mgr.party_short_rest("UPG_REC", "s_rec1")
+
+    # 5. Final Case Deduction Board (secret stripping + flawed caps Ending A to Ending B)
+    room_f, pf1, _ = mgr.add_player("UPG_DED", "s_ded", "เอก", "investigator", start_act="F")
+    room_f.started = True
+    room_f.current_scene = "F6"
+    for cid in (
+        "ritual_stopped",
+        "wichai_debt_evidence",
+        "hostages_found",
+        "kaew_reconciled",
+        "flood_truth_disclosed",
+        "wichai_kidnapper_confirmed",
+        "kaew_coerced_truth",
+        "knows_wichai_saved",
+    ):
+        mgr._grant_clue(room_f, cid)
+    mgr._grant_item(room_f, "wichai_debt_docs")
+
+    pub_f = mgr.serialize_public_state(room_f)
+    for q in pub_f["case_deduction"]["questions"]:
+        assert "correct_option_id" not in q
+
+    # Flawed answers downgrade Ending A -> Ending B
+    flawed = mgr.submit_case_deduction(
+        "UPG_DED",
+        "s_ded",
+        {"culprit": "kaew", "motive_method": "smuggling", "truth_2534": "natural_accident"},
+    )
+    assert flawed["result"]["tier"] == "flawed"
+    assert mgr.resolve_final_ending(room_f) == "ending_b"
+
+    # Correct answers + gathered proof restore True Ending A
+    master = mgr.submit_case_deduction(
+        "UPG_DED",
+        "s_ded",
+        {
+            "culprit": "wichai",
+            "motive_method": "debt_and_ritual",
+            "truth_2534": "floodgate_and_saved_wichai",
+        },
+        evidence_ids=["wichai_debt_docs"],
+        finalize=True,
+    )
+    assert master["result"]["tier"] == "master"
+    assert master["ending"] == "ending_a"
+    assert room_f.ending_triggered == "ending_a"

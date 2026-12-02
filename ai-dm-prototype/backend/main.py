@@ -313,6 +313,13 @@ async def get_room_reconnect_session(room_code: str, token: str = "") -> dict[st
 
 async def _emit_room_state(room: RoomState) -> None:
     await sio.emit("room:state", room_manager.serialize_public_state(room), room=room.room_code)
+    for p in list(room.players.values()):
+        if p.connected and p.sid:
+            await sio.emit(
+                "player:whispers",
+                room_manager.get_player_whispers(room, p.player_token),
+                to=p.sid,
+            )
 
 
 def _record_ending_once(room: RoomState) -> None:
@@ -487,6 +494,8 @@ async def _execute_combat_action(
                 room=room.room_code,
             )
 
+        if res.get("recovery_notice"):
+            await sio.emit("system:notice", {"message": res["recovery_notice"]}, room=room.room_code)
         await _emit_room_state(room)
         _record_ending_once(room)
         if res["ready_for_ghost_turn"] and room.combat and room.combat.active:
@@ -1180,6 +1189,94 @@ async def on_dossier_inspect(sid: str, data: dict[str, Any]) -> None:
     if result.get("event"):
         await sio.emit("dm:audio", result["event"], room=room.room_code)
     await _emit_room_state(room)
+
+
+@sio.on("evidence:present")
+async def on_evidence_present(sid: str, data: dict[str, Any]) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    if not room.started:
+        await sio.emit("dm:error", {"message": "กรุณากดเริ่มบทก่อนชูหลักฐาน"}, to=sid)
+        return
+    item_id = str((data or {}).get("item_id") or "").strip()
+    question = str((data or {}).get("question") or "").strip()
+    try:
+        res = room_manager.present_evidence(room.room_code, sid, item_id, custom_question=question)
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    for ev in res.get("events", []):
+        await sio.emit("dm:audio", ev, room=room.room_code)
+    await _emit_room_state(room)
+    _record_ending_once(room)
+
+
+@sio.on("whisper:share")
+async def on_whisper_share(sid: str, data: dict[str, Any]) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    whisper_id = str((data or {}).get("whisper_id") or "").strip()
+    try:
+        res = room_manager.share_whisper(room.room_code, sid, whisper_id)
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    w = res.get("whisper") or {}
+    if not res.get("already_shared"):
+        await sio.emit(
+            "system:notice",
+            {"message": f"{w.get('shared_by', 'เพื่อนร่วมทีม')} แชร์ข้อมูลเฉพาะอาชีพ: {w.get('title', '')}"},
+            room=room.room_code,
+        )
+    await _emit_room_state(room)
+
+
+@sio.on("party:rest")
+async def on_party_rest(sid: str, _data: dict[str, Any] | None = None) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    if not room.started:
+        await sio.emit("dm:error", {"message": "กรุณากดเริ่มบทก่อนพักฟื้น"}, to=sid)
+        return
+    try:
+        res = room_manager.party_short_rest(room.room_code, sid)
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    await sio.emit("system:notice", {"message": res["notice"]}, room=room.room_code)
+    await _emit_room_state(room)
+
+
+@sio.on("case:submit_deduction")
+async def on_case_submit_deduction(sid: str, data: dict[str, Any]) -> None:
+    room = room_manager.get_room_by_sid(sid)
+    if not room:
+        return
+    if not room.started:
+        await sio.emit("dm:error", {"message": "กรุณากดเริ่มบทก่อนส่งกระดานสรุปคดี"}, to=sid)
+        return
+    answers = (data or {}).get("answers") or {}
+    evidence_ids = (data or {}).get("evidence_ids") or []
+    finalize = bool((data or {}).get("finalize", False))
+    try:
+        res = room_manager.submit_case_deduction(
+            room.room_code,
+            sid,
+            answers,
+            evidence_ids=evidence_ids,
+            finalize=finalize,
+        )
+    except ValueError as exc:
+        await sio.emit("dm:error", {"message": str(exc)}, to=sid)
+        return
+    for ev in res.get("events", []):
+        await sio.emit("dm:audio", ev, room=room.room_code)
+    await sio.emit("system:notice", {"message": res["result"]["summary_th"]}, room=room.room_code)
+    await _emit_room_state(room)
+    _record_ending_once(room)
 
 
 @sio.on("combat:start_demo")

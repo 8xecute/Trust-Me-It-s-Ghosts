@@ -43,6 +43,9 @@
   let cluesExpandAll = false;
   let cluesHydrated = false;
   const knownClueIds = new Set();
+  let privateWhispersState = { player_id: "", role_id: "", whispers: [] };
+  let activeEvidenceItemId = null;
+  let deductionDraftAnswers = {};
   const recentClueIds = new Set();
   const expandedClueIds = new Set();
   const collapsedClueIds = new Set();
@@ -643,6 +646,321 @@
     RES: "RES (ความต้านทาน): ใช้ลดความเสี่ยงและป้องกันดาเมจทั้งกายและจิต",
   };
 
+  function renderRoleWhisperCard() {
+    const card = $("role-whisper-card");
+    if (!card) return;
+    const privList = privateWhispersState?.whispers || [];
+    const sharedList = currentState?.shared_whispers || [];
+    if (!privList.length && !sharedList.length) {
+      card.classList.add("hidden");
+      card.innerHTML = "";
+      return;
+    }
+    card.classList.remove("hidden");
+    card.innerHTML = "";
+
+    const head = document.createElement("div");
+    head.className = "whisper-card-head";
+    const headTitle = document.createElement("span");
+    headTitle.textContent = privList.length
+      ? "ข้อมูลลับเฉพาะอาชีพของคุณ (เห็นคนเดียว)"
+      : "ข้อสังเกตที่เพื่อนร่วมทีมแชร์";
+    head.appendChild(headTitle);
+    card.appendChild(head);
+
+    if (privList.length) {
+      const list = document.createElement("div");
+      list.className = "whisper-list";
+      privList.forEach((w) => {
+        const entry = document.createElement("div");
+        entry.className = `whisper-entry ${w.shared ? "is-shared" : ""}`;
+
+        const tEl = document.createElement("div");
+        tEl.className = "whisper-entry-title";
+        tEl.textContent = w.title;
+
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "whisper-entry-text";
+        bodyEl.textContent = w.text;
+
+        const actRow = document.createElement("div");
+        actRow.className = "whisper-entry-actions";
+        if (w.shared) {
+          const badge = document.createElement("span");
+          badge.className = "status-chip online";
+          badge.textContent = "แชร์ให้ทีมแล้ว";
+          actRow.appendChild(badge);
+        } else {
+          const shareBtn = document.createElement("button");
+          shareBtn.type = "button";
+          shareBtn.className = "btn btn-ghost btn-sm";
+          shareBtn.textContent = "แชร์ให้เพื่อนฟัง";
+          shareBtn.addEventListener("click", () => {
+            if (!socket) return;
+            socket.emit("whisper:share", { whisper_id: w.id });
+          });
+          actRow.appendChild(shareBtn);
+        }
+
+        entry.appendChild(tEl);
+        entry.appendChild(bodyEl);
+        entry.appendChild(actRow);
+        list.appendChild(entry);
+      });
+      card.appendChild(list);
+    }
+
+    const othersShared = sharedList.filter((sw) => sw.role_id !== myPlayer?.role_id);
+    if (othersShared.length) {
+      const strip = document.createElement("div");
+      strip.className = "shared-whispers-strip";
+      othersShared.slice(-3).forEach((sw) => {
+        const line = document.createElement("div");
+        line.textContent = `• [${sw.role_name || sw.shared_by}] ${sw.title}: ${sw.text}`;
+        strip.appendChild(line);
+      });
+      card.appendChild(strip);
+    }
+  }
+
+  function closeEvidenceModal() {
+    activeEvidenceItemId = null;
+    $("evidence-modal")?.classList.add("hidden");
+  }
+
+  function openEvidenceModal(item) {
+    const modal = $("evidence-modal");
+    if (!modal || !item) return;
+    activeEvidenceItemId = item.id;
+    const doc = item.doc || null;
+
+    const docTypeLabel = {
+      official_form: "เอกสารราชการ / แบบฟอร์มคดี",
+      map: "แผนที่ / แผนผังปฏิบัติการ",
+      notebook: "สมุดบันทึกส่วนตัว",
+      journal: "สมุดบันทึกอพยพ",
+      artifact: "วัตถุพยาน / หลักฐานกายภาพ",
+      dossier: "แฟ้มเอกสารประกอบคดี",
+    }[doc?.doc_type] || "หลักฐานในสำนวน";
+
+    $("evidence-doc-type").textContent = docTypeLabel;
+    $("evidence-modal-title").textContent = doc?.doc_header || item.label;
+
+    const sheet = $("evidence-doc-sheet");
+    sheet.innerHTML = "";
+    if (doc?.doc_stamp) {
+      const stamp = document.createElement("div");
+      stamp.className = "evidence-doc-stamp";
+      stamp.textContent = doc.doc_stamp;
+      sheet.appendChild(stamp);
+    }
+    if (Array.isArray(doc?.doc_meta) && doc.doc_meta.length) {
+      const metaGrid = document.createElement("div");
+      metaGrid.className = "evidence-doc-meta";
+      doc.doc_meta.forEach((m) => {
+        const cell = document.createElement("div");
+        const b = document.createElement("strong");
+        b.textContent = `${m.k}: `;
+        cell.appendChild(b);
+        cell.appendChild(document.createTextNode(m.v || ""));
+        metaGrid.appendChild(cell);
+      });
+      sheet.appendChild(metaGrid);
+    }
+    if (Array.isArray(doc?.doc_sections) && doc.doc_sections.length) {
+      doc.doc_sections.forEach((sec) => {
+        const secWrap = document.createElement("div");
+        secWrap.className = "evidence-doc-section";
+        if (sec.heading) {
+          const h4 = document.createElement("h4");
+          h4.textContent = sec.heading;
+          secWrap.appendChild(h4);
+        }
+        if (Array.isArray(sec.lines) && sec.lines.length) {
+          const ul = document.createElement("ul");
+          sec.lines.forEach((ln) => {
+            const li = document.createElement("li");
+            li.textContent = ln;
+            ul.appendChild(li);
+          });
+          secWrap.appendChild(ul);
+        }
+        if (sec.highlight) {
+          const hl = document.createElement("div");
+          hl.className = "evidence-doc-highlight";
+          hl.textContent = sec.highlight;
+          secWrap.appendChild(hl);
+        }
+        sheet.appendChild(secWrap);
+      });
+    } else {
+      const p = document.createElement("p");
+      p.textContent = item.detail || "";
+      sheet.appendChild(p);
+    }
+
+    const qInput = $("evidence-question-input");
+    if (qInput) {
+      qInput.value = "";
+      qInput.placeholder =
+        doc?.present_prompt_th || "พิมพ์คำถามเฉพาะเจาะจง (หรือเว้นว่างเพื่อถามตามประเด็นในเอกสาร)";
+    }
+    const hintEl = $("evidence-present-hint");
+    if (hintEl) {
+      hintEl.textContent = doc?.can_present_here
+        ? "พร้อมใช้ในฉากนี้: กดชูหลักฐานเพื่อซักถามพยานหรือเชื่อมโยงเหตุการณ์ตรงหน้าได้ทันที"
+        : "คุณสามารถชูหลักฐานนี้ขึ้นมาสอบถามในฉากปัจจุบัน หรือเก็บไว้อ้างอิงกับพยานที่เกี่ยวข้อง";
+    }
+    const presentBtn = $("evidence-present-btn");
+    if (presentBtn) {
+      presentBtn.disabled = Boolean(currentState?.combat?.active || currentState?.ending);
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function closeDeductionModal() {
+    $("deduction-modal")?.classList.add("hidden");
+  }
+
+  function openDeductionModal() {
+    const modal = $("deduction-modal");
+    const ded = currentState?.case_deduction;
+    if (!modal || !ded) return;
+
+    $("deduction-modal-title").textContent = ded.title || "กระดานสรุปสำนวนคดี";
+    $("deduction-modal-subtitle").textContent =
+      ded.subtitle || "เลือกคำตอบความจริงทั้ง 3 ข้อโดยอ้างอิงจากหลักฐานของทีม";
+
+    const qWrap = $("deduction-questions-wrap");
+    qWrap.innerHTML = "";
+    (ded.questions || []).forEach((q) => {
+      const card = document.createElement("div");
+      card.className = "deduction-q-card";
+
+      const head = document.createElement("div");
+      head.className = "deduction-q-head";
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = q.prompt;
+      const badge = document.createElement("span");
+      badge.className = `deduction-proof-badge ${q.has_proof ? "" : "missing"}`;
+      badge.textContent = q.has_proof ? "มีหลักฐานรับรองแล้ว" : "ยังขาดหลักฐานยืนยัน";
+      head.appendChild(titleSpan);
+      head.appendChild(badge);
+      card.appendChild(head);
+
+      (q.options || []).forEach((opt) => {
+        const lbl = document.createElement("label");
+        lbl.className = "deduction-option";
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = `ded_q_${q.id}`;
+        radio.value = opt.id;
+        radio.checked = deductionDraftAnswers[q.id] === opt.id;
+        radio.addEventListener("change", () => {
+          deductionDraftAnswers[q.id] = opt.id;
+        });
+        const txt = document.createElement("span");
+        txt.textContent = opt.label;
+        lbl.appendChild(radio);
+        lbl.appendChild(txt);
+        card.appendChild(lbl);
+      });
+      qWrap.appendChild(card);
+    });
+
+    const evWrap = $("deduction-evidence-wrap");
+    evWrap.innerHTML = "";
+    const inv = currentState?.inventory || [];
+    const evTitle = document.createElement("div");
+    evTitle.style.fontSize = "12px";
+    evTitle.style.fontWeight = "600";
+    evTitle.textContent = "แนบหลักฐานประกอบสำนวนที่ทีมเก็บได้ (ไม่บังคับ):";
+    evWrap.appendChild(evTitle);
+
+    const chips = document.createElement("div");
+    chips.className = "deduction-evidence-chips";
+    if (!inv.length) {
+      const empty = document.createElement("span");
+      empty.style.fontSize = "12px";
+      empty.textContent = "ยังไม่มีเอกสารในสัมภาระ";
+      chips.appendChild(empty);
+    } else {
+      inv.forEach((it) => {
+        const lbl = document.createElement("label");
+        lbl.className = "deduction-evidence-chip";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = it.id;
+        cb.checked = true;
+        lbl.appendChild(cb);
+        lbl.appendChild(document.createTextNode(it.label));
+        chips.appendChild(lbl);
+      });
+    }
+    evWrap.appendChild(chips);
+
+    const resBanner = $("deduction-result-banner");
+    if (resBanner) {
+      if (ded.result?.summary_th) {
+        resBanner.textContent = `${ded.result.summary_th} (${ded.result.score}/${ded.result.total} ข้อ)`;
+        resBanner.classList.remove("hidden");
+      } else {
+        resBanner.classList.add("hidden");
+        resBanner.textContent = "";
+      }
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function submitDeductionForm(finalize) {
+    const ded = currentState?.case_deduction;
+    if (!socket || !ded) return;
+    const answers = {};
+    for (const q of ded.questions || []) {
+      const chosen = deductionDraftAnswers[q.id];
+      if (!chosen) {
+        showToast("กรุณาเลือกคำตอบสรุปความจริงให้ครบทั้ง 3 ข้อ");
+        return;
+      }
+      answers[q.id] = chosen;
+    }
+    const evidenceIds = Array.from(
+      document.querySelectorAll("#deduction-evidence-wrap input[type='checkbox']:checked")
+    ).map((el) => el.value);
+    socket.emit("case:submit_deduction", {
+      answers,
+      evidence_ids: evidenceIds,
+      finalize: Boolean(finalize),
+    });
+    if (finalize) {
+      closeDeductionModal();
+    }
+  }
+
+  function renderDeductionControls(state) {
+    const bar = $("deduction-cta-bar");
+    if (!bar) return;
+    const ded = state?.case_deduction;
+    if (!ded?.available || state?.ending) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    bar.classList.remove("hidden");
+    bar.innerHTML = "";
+    const msg = document.createElement("span");
+    msg.textContent = ded.submitted && ded.result
+      ? `ส่งผลสรุปคดีแล้ว: ${ded.result.summary_th}`
+      : "ถึงฉากปิดคดีแล้ว: เปิดกระดานสรุปความจริง 3 ข้อด้วยหลักฐานที่เก็บมาได้ก่อนปิดคดี";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-sm";
+    btn.textContent = ded.submitted ? "ดู/แก้กระดานสรุปคดี" : "เปิดกระดานสรุปคดี (3 ข้อ)";
+    btn.addEventListener("click", openDeductionModal);
+    bar.appendChild(msg);
+    bar.appendChild(btn);
+  }
+
   function renderMyCharacter(me) {
     const box = $("my-character-bar");
     if (!me) {
@@ -688,6 +1006,7 @@
         </div>
       </div>
       <div class="char-attr-strip">${attrStrip}</div>
+      <div id="party-rest-row" class="party-rest-row"></div>
       <details class="stat-legend compact" ${prevDetailsOpen ? "open" : ""}>
         <summary>คำอธิบายค่าสถานะ</summary>
         <div class="stat-legend-grid">
@@ -703,6 +1022,27 @@
     `;
     box.querySelector(".char-name").textContent = `${me.name} — ${me.role_name}`;
     box.querySelector(".char-skill").textContent = `ท่าประจำอาชีพ: ${me.skill?.name || "-"}`;
+
+    const restRow = $("party-rest-row");
+    const rs = currentState?.rest_status;
+    if (restRow && rs) {
+      const restBtn = document.createElement("button");
+      restBtn.type = "button";
+      restBtn.className = "btn btn-ghost btn-sm party-rest-btn";
+      restBtn.disabled = !rs.can_rest;
+      const bonusTxt = rs.has_driver_bonus ? " (โบนัสคนขับรถ)" : "";
+      restBtn.textContent = rs.used_this_act
+        ? `ใช้สิทธิ์พักฟื้นประจำ ACT ${rs.act} แล้ว`
+        : `พักตั้งสติทั้งทีม (+${rs.hp_gain} HP / +${rs.sanity_gain} สติ / +${rs.focus_gain} โฟกัส)${bonusTxt}`;
+      if (!rs.can_rest && !rs.used_this_act) {
+        restBtn.title = "ใช้ได้นอกการต่อสู้ เมื่อสมาชิกทีมมี HP/สติ/โฟกัสลดลง (1 ครั้ง/บท)";
+      }
+      restBtn.addEventListener("click", () => {
+        if (!socket || !rs.can_rest) return;
+        socket.emit("party:rest", {});
+      });
+      restRow.appendChild(restBtn);
+    }
   }
 
   function _renderCombatRollCard(rollData, overrideNarration = "") {
@@ -1591,6 +1931,17 @@
       badge.className = `ending-badge ${state.ending.type === "true_ending" ? "true" : "bad"}`;
       $("ending-title").textContent = state.ending.title;
       $("ending-summary").textContent = state.ending.summary;
+      const dedSumEl = $("ending-deduction-summary");
+      if (dedSumEl) {
+        const dedRes = state.case_deduction?.result;
+        if (state.ending.id.startsWith("ending_") && dedRes?.summary_th) {
+          dedSumEl.textContent = `ผลสรุปสำนวนคดีของทีม: ${dedRes.summary_th} (${dedRes.score}/${dedRes.total} ข้อ · หลักฐานยืนยัน ${dedRes.proven_score}/${dedRes.total} ข้อ)`;
+          dedSumEl.classList.remove("hidden");
+        } else {
+          dedSumEl.classList.add("hidden");
+          dedSumEl.textContent = "";
+        }
+      }
 
       const canAdvance = Boolean(nextInfo);
       const nextActBtn = $("ending-next-act-btn");
@@ -1709,15 +2060,31 @@
     // Dice Check panel
     renderPendingCheckPanel(state, me);
 
-    // Quick prompts
+    // Quick prompts & final deduction CTA
+    renderDeductionControls(state);
+    renderRoleWhisperCard();
     const promptsWrap = $("quick-prompts");
     promptsWrap.innerHTML = "";
     if (!state.ending && !state.combat?.active) {
-      (state.quick_prompts || []).forEach((promptText) => {
+      const promptItems = state.quick_prompt_items || (state.quick_prompts || []).map((t) => ({
+        text: t,
+        is_deep: false,
+      }));
+      promptItems.forEach((pItem) => {
+        const promptText = pItem.text || "";
+        if (!promptText) return;
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = "quick-chip";
-        chip.textContent = promptText;
+        chip.className = pItem.is_deep ? "quick-chip is-deep" : "quick-chip";
+        if (pItem.is_deep) {
+          const tag = document.createElement("span");
+          tag.className = "deep-tag";
+          tag.textContent = "เบาะแสปลดล็อก";
+          chip.appendChild(tag);
+          chip.appendChild(document.createTextNode(promptText));
+        } else {
+          chip.textContent = promptText;
+        }
         chip.addEventListener("click", () => sendTextMessage(promptText));
         promptsWrap.appendChild(chip);
       });
@@ -1746,14 +2113,29 @@
       const labelEl = document.createElement("strong");
       labelEl.textContent = it.label;
 
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "item-actions-row";
+
+      if (it.doc) {
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = it.doc.can_present_here
+          ? "btn btn-secondary btn-sm item-inspect-btn"
+          : "btn btn-ghost btn-sm item-inspect-btn";
+        viewBtn.textContent = it.doc.can_present_here ? "ดูเอกสาร / ชูถาม" : "ดูเอกสาร";
+        viewBtn.addEventListener("click", () => openEvidenceModal(it));
+        actionsRow.appendChild(viewBtn);
+      }
+
       const inspectBtn = document.createElement("button");
       inspectBtn.type = "button";
       inspectBtn.className = "btn btn-ghost btn-sm item-inspect-btn";
-      inspectBtn.textContent = "ตรวจสอบ/ใช้";
+      inspectBtn.textContent = "ตรวจสอบ";
       inspectBtn.addEventListener("click", () => emitDossierInspect("inventory", it.id));
+      actionsRow.appendChild(inspectBtn);
 
       topRow.appendChild(labelEl);
-      topRow.appendChild(inspectBtn);
+      topRow.appendChild(actionsRow);
 
       const detailEl = document.createElement("span");
       detailEl.textContent = it.detail;
@@ -2698,6 +3080,12 @@
     clearActiveSession();
     setGuidelineDrawerOpen(false);
     closeBoardExitConfirm();
+    closeEvidenceModal();
+    closeDeductionModal();
+    privateWhispersState = { player_id: "", role_id: "", whispers: [] };
+    deductionDraftAnswers = {};
+    renderRoleWhisperCard();
+    $("deduction-cta-bar")?.classList.add("hidden");
     $("ending-overlay")?.classList.add("hidden");
     $("dice-tray-overlay")?.classList.add("hidden");
     $("dice-panel")?.classList.add("hidden");
@@ -3063,6 +3451,11 @@
     socket.on("system:notice", (data) => {
       if (data?.message) showToast(data.message);
     });
+
+    socket.on("player:whispers", (payload) => {
+      privateWhispersState = payload || { player_id: "", role_id: "", whispers: [] };
+      renderRoleWhisperCard();
+    });
   }
 
   const SVG_SPEAKER_ON = '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /></svg>';
@@ -3362,10 +3755,33 @@
       }
     });
 
+    $("evidence-close-btn")?.addEventListener("click", closeEvidenceModal);
+    $("evidence-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("evidence-modal")) closeEvidenceModal();
+    });
+    $("evidence-present-btn")?.addEventListener("click", () => {
+      if (!socket || !activeEvidenceItemId) return;
+      const question = ($("evidence-question-input")?.value || "").trim();
+      socket.emit("evidence:present", {
+        item_id: activeEvidenceItemId,
+        question,
+      });
+      closeEvidenceModal();
+    });
+
+    $("deduction-close-btn")?.addEventListener("click", closeDeductionModal);
+    $("deduction-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("deduction-modal")) closeDeductionModal();
+    });
+    $("deduction-submit-btn")?.addEventListener("click", () => submitDeductionForm(false));
+    $("deduction-submit-close-btn")?.addEventListener("click", () => submitDeductionForm(true));
+
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (isGuidelineDrawerOpen) setGuidelineDrawerOpen(false);
         if (pendingBoardExitNode) closeBoardExitConfirm();
+        if (!$("evidence-modal")?.classList.contains("hidden")) closeEvidenceModal();
+        if (!$("deduction-modal")?.classList.contains("hidden")) closeDeductionModal();
       }
     });
 

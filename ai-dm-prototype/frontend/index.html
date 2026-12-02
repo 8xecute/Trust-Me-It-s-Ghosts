@@ -285,6 +285,7 @@
                 <div id="ending-badge" class="ending-badge">สรุปผล ACT A</div>
                 <h2 id="ending-title">จบบท</h2>
                 <p id="ending-summary"></p>
+                <div id="ending-deduction-summary" class="ending-deduction-summary hidden"></div>
                 <div class="ending-actions">
                   <button id="ending-next-act-btn" class="btn btn-primary hidden" type="button">ไปต่อ ACT B: เข้าบ้านผู้ใหญ่บ้าน</button>
                   <button id="ending-reset-btn" class="btn btn-primary" type="button">เล่น ACT A ใหม่อีกครั้ง</button>
@@ -496,6 +497,7 @@
         <!-- QUICK PROMPTS & CONTROLS -->
         <div class="controls-panel">
           <div id="turn-queue-bar" class="turn-queue-bar hidden"></div>
+          <div id="deduction-cta-bar" class="deduction-cta-bar hidden"></div>
           <div id="quick-prompts" class="quick-prompts"></div>
 
           <div class="input-controls">
@@ -521,6 +523,7 @@
       <!-- RIGHT SIDEBAR: CHARACTER SHEET & CASE DOSSIER -->
       <aside class="journal-column">
         <div id="my-character-bar" class="my-character-bar"></div>
+        <div id="role-whisper-card" class="role-whisper-card hidden"></div>
 
         <div class="journal-tabs">
           <button class="journal-tab active" type="button" data-tab="clues">แฟ้มเบาะแส</button>
@@ -619,6 +622,52 @@
         <span>ทีม/บันทึก</span>
       </button>
     </nav>
+  </div>
+
+  <!-- AUTHENTIC EVIDENCE VIEWER MODAL -->
+  <div id="evidence-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="evidence-modal-title">
+    <div class="modal-card evidence-modal-card">
+      <div class="modal-header-row">
+        <div>
+          <span id="evidence-doc-type" class="evidence-doc-type">เอกสารหลักฐาน</span>
+          <h3 id="evidence-modal-title">รายละเอียดหลักฐาน</h3>
+        </div>
+        <button id="evidence-close-btn" class="btn btn-ghost btn-sm" type="button">ปิด</button>
+      </div>
+      <div id="evidence-doc-sheet" class="evidence-doc-sheet"></div>
+      <div id="evidence-present-hint" class="evidence-present-hint"></div>
+      <div class="evidence-present-controls">
+        <input
+          id="evidence-question-input"
+          type="text"
+          maxlength="240"
+          placeholder="พิมพ์คำถามเฉพาะเจาะจง (หรือเว้นว่างเพื่อถามตามประเด็นในเอกสาร)"
+          autocomplete="off"
+        />
+        <button id="evidence-present-btn" class="btn btn-primary" type="button">ชูหลักฐานถามตรง ๆ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FINAL CASE DEDUCTION BOARD MODAL -->
+  <div id="deduction-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deduction-modal-title">
+    <div class="modal-card deduction-modal-card">
+      <div class="modal-header-row">
+        <div>
+          <span class="evidence-doc-type">กระดานสรุปสำนวนคดี 001</span>
+          <h3 id="deduction-modal-title">เรียงความจริงก่อนปิดคดี</h3>
+        </div>
+        <button id="deduction-close-btn" class="btn btn-ghost btn-sm" type="button">ปิด</button>
+      </div>
+      <p id="deduction-modal-subtitle" class="deduction-subtitle"></p>
+      <div id="deduction-questions-wrap" class="deduction-questions-wrap"></div>
+      <div id="deduction-evidence-wrap" class="deduction-evidence-wrap"></div>
+      <div id="deduction-result-banner" class="deduction-result-banner hidden"></div>
+      <div class="deduction-actions">
+        <button id="deduction-submit-btn" class="btn btn-secondary" type="button">ส่งผลสรุปความจริง</button>
+        <button id="deduction-submit-close-btn" class="btn btn-primary" type="button">ส่งสำนวนและปิดคดีเลย</button>
+      </div>
+    </div>
   </div>
 
   <script src="/audio_fx.js"></script>

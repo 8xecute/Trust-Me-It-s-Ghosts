@@ -735,7 +735,7 @@ class AIDMEngine:
                 return pick_script("a1_open_folder_to_a2", "DM")
             if any(k in text for k in ("ใบรับแจ้ง", "เอกสาร", "ขอดูใบ")) and "a1_inspect_report_free" in eligible_ids:
                 return pick_script("a1_inspect_report_free", "DM")
-            if any(k in text for k in ("ปิดบัง", "โกหก", "ความลับ", "พิรุธ")) and "a1_qa_hiding_secret" in eligible_ids:
+            if any(k in text for k in ("ปิดบัง", "โกหก", "ความลับ", "พิรุธ", "หลบตา", "ไม่ได้บอก")) and "a1_qa_hiding_secret" in eligible_ids:
                 return pick_script("a1_qa_hiding_secret", "ประเสริฐ")
             if any(k in text for k in ("หายตรงไหน", "แถวไหน", "ที่ไหน", "สถานที่")) and "a1_qa_location" in eligible_ids:
                 return pick_script("a1_qa_location", "ประเสริฐ")
@@ -1266,6 +1266,18 @@ class AIDMEngine:
                 if any(k in text for k in ("ชั้นสอง", "ขึ้นข้างบน", "ห้องพิธี", "e4")) and "e3_upstairs_to_e4" in eligible_ids:
                     return pick_script("e3_upstairs_to_e4", "DM")
             if scene == "E4":
+                if any(k in text for k in ("กล่องไม้", "บนโต๊ะ")) and not any(
+                    w in text for w in ("ถอด", "คลาย", "ตำรา", "ลำดับ", "ใต้โต๊ะ")
+                ):
+                    return DMDecision(
+                        mode="improvise",
+                        character="DM",
+                        action_kind="inspect",
+                        inspect_target_id="e4_table_box",
+                        filler_audio_id="filler_dm_think",
+                        improvised_text="คุณเปิดกล่องไม้บนโต๊ะพิธี — ภายในมีกำไลทองเหลืองเปื้อนโคลนและตำราพิธีผูกวิญญาณวางเคียงกัน",
+                        reason="local_fallback_e4_inspect_box",
+                    )
                 if any(k in text for k in ("ถอด", "ตำรา", "กำไล", "int", "ลำดับ", "คลาย")):
                     chk_dec = check_or_hint(
                         "E4_BRACELET_DECODE",
@@ -1377,6 +1389,7 @@ class AIDMEngine:
             "d1_mud_tracks": ("รอยดินยุบ", "รอยยุบ", "เส้นคู่"),
             "d2_shrine_tags_strap": ("ป้ายชื่อ", "ป้ายผ้า", "สายคล้องกล้อง", "โคนต้นกล้วย"),
             "e1_rice_sacks": ("กระสอบข้าว", "ประตูไม้ใต้ถุน"),
+            "e4_table_box": ("กล่องไม้", "กำไลทองเหลือง", "ตำราพิธี", "โต๊ะพิธี"),
             "e4_ritual_table": ("กำไลทองเหลือง", "ตำราพิธี", "โต๊ะพิธี"),
             "e4_under_table": ("ใต้ผ้าคลุม", "กระเป๋าเดินทาง", "หนังสือทวงหนี้", "ใต้โต๊ะ"),
             "f1_table_knots": ("สายด้าย", "จุดเชื่อมด้าย", "สามจุด"),

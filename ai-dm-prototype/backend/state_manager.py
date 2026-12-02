@@ -109,6 +109,8 @@ def load_scenario_files(data_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]
             "case_title": case_meta.get("case_title", "CASE 001"),
             "act_objectives": case_meta.get("act_objectives", {}),
             "combine_recipes": case_meta.get("combine_recipes", []),
+            "evidence_documents": case_meta.get("evidence_documents", {}),
+            "case_deduction": case_meta.get("case_deduction", {}),
             "roles": roles_raw.get("roles", []),
             "clues_catalog": clues_catalog,
             "items_catalog": items_catalog,
@@ -154,6 +156,8 @@ class ScenarioRepository:
         self.combine_recipes_by_id: dict[str, dict[str, Any]] = {
             r["id"]: r for r in self.combine_recipes if isinstance(r, dict) and r.get("id")
         }
+        self.evidence_documents: dict[str, dict[str, Any]] = lore_raw.get("evidence_documents", {})
+        self.case_deduction: dict[str, Any] = lore_raw.get("case_deduction", {})
         self.roles: list[dict[str, Any]] = lore_raw.get("roles", [])
         self.roles_by_id: dict[str, dict[str, Any]] = {r["id"]: r for r in self.roles}
         self.clues_catalog: dict[str, dict[str, str]] = lore_raw.get("clues_catalog", {})
@@ -388,6 +392,10 @@ class RoomState:
             "flood_truth_disclosed": False,
         }
     )
+    rest_used_acts: list[str] = field(default_factory=list)
+    seen_whisper_ids_by_token: dict[str, list[str]] = field(default_factory=dict)
+    shared_whispers: list[dict[str, Any]] = field(default_factory=list)
+    deduction_result: Optional[dict[str, Any]] = None
 
 
 class RoomManager:
@@ -1211,6 +1219,7 @@ class RoomManager:
             room.visited_scenes.append(entry_scene)
         for npc_name in ("ประเสริฐ", "วิชัย", "ต้น", "ยายบุญมี", "แม่แก้ว"):
             room.npc_trust.setdefault(npc_name, 0)
+        self._apply_post_combat_recovery(room, "act_transition")
 
         events: list[dict[str, Any]] = []
         scene_cfg = self.repo.get_scene(entry_scene) or {}
@@ -2509,6 +2518,7 @@ class RoomManager:
                     if "kaew_reconciled" not in room.clues_found:
                         room.clues_found.append("kaew_reconciled")
                 events.extend(self._advance_scene(room, "F5"))
+                recovery_notice = self._apply_post_combat_recovery(room, "victory")
                 return {
                     "summary": summary,
                     "narration": narration,
@@ -2517,6 +2527,7 @@ class RoomManager:
                     "sfx": "dice_success",
                     "ready_for_ghost_turn": False,
                     "events": events,
+                    "recovery_notice": recovery_notice,
                 }
 
             if enc_id == "KAEW_SHIELDED_SHADOW":
@@ -2526,6 +2537,7 @@ class RoomManager:
                 if "kaew_coerced_truth" not in room.clues_found:
                     room.clues_found.append("kaew_coerced_truth")
                 events.extend(self._advance_scene(room, "D5"))
+                recovery_notice = self._apply_post_combat_recovery(room, "victory")
                 return {
                     "summary": summary,
                     "narration": narration,
@@ -2534,12 +2546,14 @@ class RoomManager:
                     "sfx": "dice_success",
                     "ready_for_ghost_turn": False,
                     "events": events,
+                    "recovery_notice": recovery_notice,
                 }
 
             if self.act_for_scene(ret_scene) == "C":
                 if "spirit_echo_vision" not in room.clues_found:
                     room.clues_found.append("spirit_echo_vision")
                 events.extend(self._advance_scene(room, "C5"))
+                recovery_notice = self._apply_post_combat_recovery(room, "victory")
                 return {
                     "summary": summary,
                     "narration": narration,
@@ -2548,6 +2562,7 @@ class RoomManager:
                     "sfx": "dice_success",
                     "ready_for_ghost_turn": False,
                     "events": events,
+                    "recovery_notice": recovery_notice,
                 }
 
             room.ending_triggered = "act_a_combat_clear"
@@ -2557,6 +2572,7 @@ class RoomManager:
                 self._apply_dialogue_unlocks(room, win)
                 self.append_log(room, win["speaker"], win["text"], kind="ending")
                 events.append(self._build_audio_payload(win["id"], win["speaker"], win["text"]))
+            recovery_notice = self._apply_post_combat_recovery(room, "victory")
             return {
                 "summary": summary,
                 "narration": narration,
@@ -2565,6 +2581,7 @@ class RoomManager:
                 "sfx": "dice_success",
                 "ready_for_ghost_turn": False,
                 "events": events,
+                "recovery_notice": recovery_notice,
             }
 
         if combat.retreat_progress >= combat.retreat_goal:
@@ -2587,6 +2604,7 @@ class RoomManager:
             if enc_id == "KAEW_SHIELDED_SHADOW":
                 room.case_flags["kaew_d_result"] = "fled"
                 events.extend(self._advance_scene(room, "D5"))
+                recovery_notice = self._apply_post_combat_recovery(room, "retreat")
                 return {
                     "summary": summary,
                     "narration": narration,
@@ -2595,9 +2613,11 @@ class RoomManager:
                     "sfx": "dice_success",
                     "ready_for_ghost_turn": False,
                     "events": events,
+                    "recovery_notice": recovery_notice,
                 }
             if self.act_for_scene(ret_scene) == "C":
                 events.extend(self._advance_scene(room, "C5"))
+                recovery_notice = self._apply_post_combat_recovery(room, "retreat")
                 return {
                     "summary": summary,
                     "narration": narration,
@@ -2606,6 +2626,7 @@ class RoomManager:
                     "sfx": "dice_success",
                     "ready_for_ghost_turn": False,
                     "events": events,
+                    "recovery_notice": recovery_notice,
                 }
 
             room.current_scene = "A3"
@@ -2615,6 +2636,7 @@ class RoomManager:
                 self._apply_dialogue_unlocks(room, esc)
                 self.append_log(room, esc["speaker"], esc["text"], kind="narration")
                 events.append(self._build_audio_payload(esc["id"], esc["speaker"], esc["text"]))
+            recovery_notice = self._apply_post_combat_recovery(room, "retreat")
             return {
                 "summary": summary,
                 "narration": narration,
@@ -2623,6 +2645,7 @@ class RoomManager:
                 "sfx": "dice_success",
                 "ready_for_ghost_turn": False,
                 "events": events,
+                "recovery_notice": recovery_notice,
             }
 
         ready_for_ghost = self.check_ready_for_ghost_turn(room)
@@ -3297,6 +3320,8 @@ class RoomManager:
         if not has_evidence or "hostages_found" not in room.clues_found:
             return "ending_c"
         if "kaew_reconciled" in room.clues_found and "flood_truth_disclosed" in room.clues_found:
+            if room.deduction_result and room.deduction_result.get("tier") == "flawed":
+                return "ending_b"
             return "ending_a"
         return "ending_b"
 
@@ -3737,8 +3762,437 @@ class RoomManager:
 
         raise ValueError("ประเภทการตรวจสอบไม่ถูกต้อง")
 
+    def get_visible_quick_prompts(self, room: RoomState) -> list[dict[str, Any]]:
+        """Return broad starting quick prompts plus clue/item-gated deep prompts for current scene."""
+        scene_cfg = self.repo.get_scene(room.current_scene) or {}
+        seen_texts: set[str] = set()
+        visible: list[dict[str, Any]] = []
+
+        for raw_txt in scene_cfg.get("quick_prompts", []):
+            txt = str(raw_txt or "").strip()
+            if not txt or txt in seen_texts:
+                continue
+            seen_texts.add(txt)
+            visible.append(
+                {
+                    "text": txt,
+                    "is_deep": False,
+                    "requires_clues": [],
+                    "requires_items": [],
+                }
+            )
+
+        for dp in scene_cfg.get("deep_quick_prompts", []):
+            if not isinstance(dp, dict):
+                continue
+            txt = str(dp.get("text") or "").strip()
+            if not txt or txt in seen_texts:
+                continue
+            hide_clues = dp.get("hide_if_clues") or dp.get("hide_when_clues") or []
+            if hide_clues and any(c in room.clues_found for c in hide_clues):
+                continue
+            hide_played = dp.get("hide_if_played") or []
+            if hide_played and any(d in room.played_audio_ids for d in hide_played):
+                continue
+            if not self._meets_condition(room, dp):
+                continue
+            seen_texts.add(txt)
+            visible.append(
+                {
+                    "text": txt,
+                    "is_deep": True,
+                    "requires_clues": list(dp.get("requires_clues") or []),
+                    "requires_items": list(dp.get("requires_items") or []),
+                }
+            )
+        return visible
+
+    def present_evidence(
+        self,
+        room_code: str,
+        sid: str,
+        item_id: str,
+        custom_question: str = "",
+    ) -> dict[str, Any]:
+        """Present a collected evidence item in the current scene for a scripted or fallback reaction."""
+        room = self.get_or_create_room(room_code)
+        if room.combat and room.combat.active:
+            raise ValueError("กำลังเผชิญหน้าอยู่! จัดการการต่อสู้รอบนี้ให้จบก่อน")
+        if room.ending_triggered:
+            raise ValueError("บทนี้จบลงแล้ว กรุณากดดำเนินการต่อหรือเริ่มใหม่")
+        if item_id not in room.inventory or item_id not in self.repo.items_catalog:
+            raise ValueError("ทีมยังไม่มีเอกสารหรือหลักฐานชิ้นนี้")
+
+        player = self.get_player_by_sid(sid)
+        actor_name = player.name if player else "ผู้สืบสวน"
+        item = self.repo.items_catalog[item_id]
+        doc = self.repo.evidence_documents.get(item_id) or {}
+        question_text = (
+            str(custom_question or "").strip()
+            or str(doc.get("present_prompt_th") or "").strip()
+            or f"ชูหลักฐาน [{item['label']}] ขึ้นมาสอบถามตรง ๆ"
+        )
+        room.last_activity_at = time.time()
+        room.idle_prompted = False
+        self.append_log(room, actor_name, f"[ชูหลักฐาน: {item['label']}] {question_text}", kind="player")
+
+        reaction = (doc.get("present_reactions") or {}).get(room.current_scene)
+        events: list[dict[str, Any]] = []
+        unlocked_clues: list[str] = []
+        unlocked_items: list[str] = []
+
+        if isinstance(reaction, dict):
+            for cid in reaction.get("unlock_clues", []):
+                if self._grant_clue(room, cid):
+                    unlocked_clues.append(cid)
+            for iid in reaction.get("unlock_items", []):
+                if self._grant_item(room, iid):
+                    unlocked_items.append(iid)
+            for npc, delta in (reaction.get("trust_delta") or {}).items():
+                cur = room.npc_trust.get(npc, 0)
+                room.npc_trust[npc] = max(-3, min(5, cur + int(delta)))
+
+            note_th = str(reaction.get("note_th") or "").strip()
+            did = reaction.get("dialogue_id")
+            entry = self.repo.get_dialogue(did) if did else None
+            if entry:
+                next_scene = self._apply_dialogue_unlocks(room, entry)
+                self.append_log(room, entry["speaker"], entry["text"], kind="dialogue")
+                events.append(
+                    self._build_audio_payload(entry["id"], entry["speaker"], entry["text"], mode="script")
+                )
+                if note_th:
+                    self.append_log(room, "ระบบ", note_th, kind="system")
+                if next_scene:
+                    events.extend(self._advance_scene(room, next_scene))
+            else:
+                reply = note_th or f"ชู [{item['label']}] ให้คนในฉากเห็นชัดเจน"
+                self.append_log(room, "DM", reply, kind="narration")
+                events.append(self._build_audio_payload(None, "DM", reply, mode="script"))
+
+            return {
+                "used_reaction": True,
+                "needs_dm_turn": False,
+                "dm_prompt": "",
+                "events": events,
+                "unlocked_clues": unlocked_clues,
+                "unlocked_items": unlocked_items,
+            }
+
+        target_scenes = sorted((doc.get("present_reactions") or {}).keys())
+        hint_suffix = (
+            f" (เหมาะสำหรับใช้ซักถามในฉาก {', '.join(target_scenes)})"
+            if target_scenes
+            else ""
+        )
+        fallback_text = (
+            f"{actor_name} ชู [{item['label']}] ขึ้นมาเทียบในฉากนี้ ({item['detail']}) "
+            f"— ยังไม่พบปฏิกิริยาเฉพาะหน้าในฉากนี้{hint_suffix}"
+        )
+        self.append_log(room, "DM", fallback_text, kind="narration")
+        events.append(self._build_audio_payload(None, "DM", fallback_text, mode="script"))
+        return {
+            "used_reaction": False,
+            "needs_dm_turn": bool(str(custom_question or "").strip()),
+            "dm_prompt": f"[ชูหลักฐาน {item['label']}] {question_text}",
+            "events": events,
+            "unlocked_clues": [],
+            "unlocked_items": [],
+        }
+
+    def get_player_whispers(self, room: RoomState, player_token: str) -> dict[str, Any]:
+        """Return exclusively private role observations for one player; never exposed in public state."""
+        player = room.players.get(player_token)
+        if not player:
+            return {"player_id": "", "role_id": "", "whispers": []}
+
+        scene_cfg = self.repo.get_scene(room.current_scene) or {}
+        shared_ids = {str(w.get("id")) for w in room.shared_whispers if isinstance(w, dict)}
+        seen_list = room.seen_whisper_ids_by_token.setdefault(player.player_token, [])
+        whispers_out: list[dict[str, Any]] = []
+
+        for w in scene_cfg.get("role_whispers", []):
+            if not isinstance(w, dict):
+                continue
+            allowed_roles = w.get("roles") or ([w["role_id"]] if w.get("role_id") else [])
+            if player.role_id not in allowed_roles:
+                continue
+            if not self._meets_condition(room, w.get("condition")):
+                continue
+            wid = str(w.get("id") or "")
+            if not wid:
+                continue
+            is_new = wid not in seen_list
+            if is_new:
+                seen_list.append(wid)
+            whispers_out.append(
+                {
+                    "id": wid,
+                    "scene": room.current_scene,
+                    "role_id": player.role_id,
+                    "role_name": player.role_name,
+                    "title": w.get("title", "ข้อสังเกตเฉพาะอาชีพ"),
+                    "text": w.get("text", ""),
+                    "shared": wid in shared_ids,
+                    "is_new": is_new,
+                }
+            )
+        return {
+            "player_id": player.public_id,
+            "role_id": player.role_id,
+            "whispers": whispers_out,
+        }
+
+    def share_whisper(self, room_code: str, sid: str, whisper_id: str) -> dict[str, Any]:
+        """Explicitly share a player's private role whisper with the whole party."""
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบผู้เล่นในห้องนี้")
+
+        target_w: Optional[dict[str, Any]] = None
+        target_scene = room.current_scene
+        seen_ids = set(room.seen_whisper_ids_by_token.get(player.player_token, []))
+
+        search_scenes = [room.current_scene] + [s for s in room.visited_scenes if s != room.current_scene]
+        for s_id in search_scenes:
+            sc_cfg = self.repo.get_scene(s_id) or {}
+            for w in sc_cfg.get("role_whispers", []):
+                if not isinstance(w, dict) or w.get("id") != whisper_id:
+                    continue
+                allowed_roles = w.get("roles") or ([w["role_id"]] if w.get("role_id") else [])
+                if player.role_id not in allowed_roles:
+                    continue
+                if s_id == room.current_scene and not self._meets_condition(room, w.get("condition")):
+                    continue
+                if s_id != room.current_scene and whisper_id not in seen_ids:
+                    continue
+                target_w = w
+                target_scene = s_id
+                break
+            if target_w:
+                break
+
+        if not target_w:
+            raise ValueError("ไม่พบข้อมูลลับเฉพาะบทบาทที่คุณสามารถแชร์ได้")
+
+        for existing in room.shared_whispers:
+            if existing.get("id") == whisper_id:
+                return {"whisper": existing, "already_shared": True}
+
+        shared_entry = {
+            "id": whisper_id,
+            "scene": target_scene,
+            "role_id": player.role_id,
+            "role_name": player.role_name,
+            "shared_by": player.name,
+            "title": target_w.get("title", "ข้อสังเกตเฉพาะอาชีพ"),
+            "text": target_w.get("text", ""),
+        }
+        room.shared_whispers.append(shared_entry)
+        self.append_log(
+            room,
+            player.name,
+            f"[แชร์ข้อมูลเฉพาะอาชีพ · {player.role_name}] {shared_entry['title']}: {shared_entry['text']}",
+            kind="system",
+        )
+        return {"whisper": shared_entry, "already_shared": False}
+
+    def _apply_post_combat_recovery(self, room: RoomState, outcome: str) -> Optional[str]:
+        """Automatically stabilize and recover party HP/Sanity/Focus after non-defeat exits or act transitions."""
+        if outcome not in {"victory", "retreat", "act_transition"} or not room.players:
+            return None
+
+        gain_map = {
+            "victory": (5, 2, 2),
+            "retreat": (3, 1, 1),
+            "act_transition": (4, 2, 1),
+        }
+        hp_gain, san_gain, foc_gain = gain_map[outcome]
+        any_recovered = False
+
+        for p in room.players.values():
+            prev_tuple = (p.hp, p.sanity, p.focus, tuple(p.statuses))
+            if outcome in {"victory", "retreat"}:
+                if p.hp <= 0:
+                    p.hp = min(p.max_hp, max(4, hp_gain))
+                else:
+                    p.hp = min(p.max_hp, p.hp + hp_gain)
+                if p.sanity <= 0:
+                    p.sanity = min(p.max_sanity, max(2, san_gain))
+                else:
+                    p.sanity = min(p.max_sanity, p.sanity + san_gain)
+            else:
+                if p.hp < p.max_hp:
+                    p.hp = min(p.max_hp, max(1, p.hp) + hp_gain)
+                if p.sanity < p.max_sanity:
+                    p.sanity = min(p.max_sanity, max(1, p.sanity) + san_gain)
+            p.focus = min(p.max_focus, p.focus + foc_gain)
+            p.statuses = []
+            p.guarded = False
+            p.damage_reduction = 0
+            p.assisted_bonus = 0
+            p.protected_by = None
+            p.acted_this_round = False
+            if (p.hp, p.sanity, p.focus, tuple(p.statuses)) != prev_tuple:
+                any_recovered = True
+
+        if not any_recovered:
+            return None
+
+        if outcome == "victory":
+            msg = f"หลังศึกสงบลง ทีมได้พักตั้งหลักและฟื้นฟู +{hp_gain} HP, +{san_gain} สติ, +{foc_gain} โฟกัส"
+        elif outcome == "retreat":
+            msg = f"หลังถอนตัวออกมาตั้งหลักได้สำเร็จ ทีมฟื้นฟู +{hp_gain} HP, +{san_gain} สติ, +{foc_gain} โฟกัส"
+        else:
+            msg = f"ระหว่างเดินทางเข้าสู่บทถัดไป ทีมได้พักฟื้น +{hp_gain} HP, +{san_gain} สติ, +{foc_gain} โฟกัส"
+        self.append_log(room, "ระบบ", msg, kind="system")
+        return msg
+
+    def party_short_rest(self, room_code: str, sid: str) -> dict[str, Any]:
+        """Allow the party one tactical short rest per Act (+extra bonus when Driver is present)."""
+        room = self.get_or_create_room(room_code)
+        player = self.get_player_by_sid(sid)
+        if not player:
+            raise ValueError("ไม่พบผู้เล่นในห้องนี้")
+        if room.combat and room.combat.active:
+            raise ValueError("ไม่สามารถหยุดพักฟื้นระหว่างการต่อสู้ได้")
+        if room.ending_triggered:
+            raise ValueError("บทนี้จบลงแล้ว กดดำเนินการต่อก่อนพักฟื้น")
+
+        act = self.act_for_scene(room.current_scene)
+        if act in room.rest_used_acts:
+            raise ValueError(f"ทีมใช้สิทธิ์พักตั้งสติประจำ ACT {act} ไปแล้ว (ใช้ได้ 1 ครั้งต่อบท)")
+
+        any_damaged = any(
+            p.hp < p.max_hp or p.sanity < p.max_sanity or p.focus < p.max_focus
+            for p in room.players.values()
+        )
+        if not any_damaged:
+            raise ValueError("ทุกคนในทีมยังมีพลังกาย สติ และโฟกัสเต็มอยู่แล้ว")
+
+        has_driver = any(p.role_id == "driver" for p in room.players.values())
+        hp_gain = 7 if has_driver else 5
+        san_gain = 3 if has_driver else 2
+        foc_gain = 2
+
+        for p in room.players.values():
+            p.hp = min(p.max_hp, max(1, p.hp) + hp_gain) if p.hp <= 0 else min(p.max_hp, p.hp + hp_gain)
+            p.sanity = min(p.max_sanity, max(1, p.sanity) + san_gain) if p.sanity <= 0 else min(p.max_sanity, p.sanity + san_gain)
+            p.focus = min(p.max_focus, p.focus + foc_gain)
+            p.statuses = []
+
+        room.rest_used_acts.append(act)
+        room.last_activity_at = time.time()
+        bonus_prefix = "คนขับรถช่วยปฐมพยาบาลและประคองขวัญทีม! " if has_driver else ""
+        notice = (
+            f"{bonus_prefix}{player.name} นำทีมพักตั้งสติประจำ ACT {act}: "
+            f"ทุกคนฟื้นฟู +{hp_gain} HP, +{san_gain} สติ, +{foc_gain} โฟกัส"
+        )
+        self.append_log(room, "ระบบ", notice, kind="system")
+        return {
+            "act": act,
+            "has_driver_bonus": has_driver,
+            "hp_gain": hp_gain,
+            "sanity_gain": san_gain,
+            "focus_gain": foc_gain,
+            "notice": notice,
+        }
+
+    def submit_case_deduction(
+        self,
+        room_code: str,
+        sid: str,
+        answers: dict[str, str],
+        evidence_ids: Optional[list[str]] = None,
+        finalize: bool = False,
+    ) -> dict[str, Any]:
+        """Score player-assembled final case deduction against collected proof in F6."""
+        room = self.get_or_create_room(room_code)
+        cfg = self.repo.case_deduction or {}
+        if room.current_scene not in cfg.get("trigger_scenes", ["F6"]):
+            raise ValueError("กระดานสรุปสำนวนเปิดให้กรอกในฉากปิดคดี F6 เท่านั้น")
+        if room.ending_triggered:
+            raise ValueError("คดีนี้ปิดสำนวนไปแล้ว")
+
+        player = self.get_player_by_sid(sid)
+        actor_name = player.name if player else "ทีมผู้สืบสวน"
+        questions = cfg.get("questions", [])
+        if not questions:
+            raise ValueError("ไม่พบข้อมูลคำถามสรุปสำนวนคดี")
+
+        valid_cited = [
+            str(eid) for eid in (evidence_ids or []) if str(eid) in room.inventory and str(eid) in self.repo.items_catalog
+        ]
+        correct_count = 0
+        proven_correct_count = 0
+        details: list[dict[str, Any]] = []
+
+        for q in questions:
+            qid = str(q.get("id") or "")
+            chosen = str((answers or {}).get(qid) or "").strip()
+            if not chosen:
+                raise ValueError("กรุณาเลือกคำตอบสรุปความจริงให้ครบทั้ง 3 ข้อ")
+            valid_opt_ids = {str(o.get("id")) for o in q.get("options", []) if isinstance(o, dict)}
+            if chosen not in valid_opt_ids:
+                raise ValueError("ตัวเลือกคำตอบไม่ถูกต้อง")
+            is_correct = chosen == str(q.get("correct_option_id") or "")
+            has_proof = any(c in room.clues_found for c in q.get("proof_clues", [])) or any(
+                i in room.inventory for i in q.get("proof_items", [])
+            )
+            if is_correct:
+                correct_count += 1
+                if has_proof:
+                    proven_correct_count += 1
+            details.append(
+                {
+                    "id": qid,
+                    "prompt": q.get("prompt", ""),
+                    "selected_option_id": chosen,
+                    "is_correct": is_correct,
+                    "has_proof": has_proof,
+                }
+            )
+
+        total_q = len(questions)
+        if correct_count == total_q and proven_correct_count >= 2:
+            tier = "master"
+            summary_th = f"สรุปสำนวนสมบูรณ์แบบ ({correct_count}/{total_q} ข้อ) — หลักฐานในมือทีมเชื่อมโยงความจริงครบทุกมิติ!"
+        elif correct_count >= 2:
+            tier = "solid"
+            summary_th = f"สรุปสำนวนถูกต้องส่วนใหญ่ ({correct_count}/{total_q} ข้อ) — ปิดประเด็นสำคัญของคดีได้ครบ"
+        else:
+            tier = "flawed"
+            summary_th = f"สำนวนสรุปยังมีจุดคลาดเคลื่อน ({correct_count}/{total_q} ข้อ) — หลักฐานยังไม่พอปิดคดีระดับสมบูรณ์"
+
+        result = {
+            "submitted_by": actor_name,
+            "score": correct_count,
+            "total": total_q,
+            "proven_score": proven_correct_count,
+            "tier": tier,
+            "summary_th": summary_th,
+            "cited_items": valid_cited,
+            "details": details,
+        }
+        room.deduction_result = result
+        room.last_activity_at = time.time()
+        self.append_log(room, actor_name, f"[ส่งกระดานสรุปสำนวนคดี] {summary_th}", kind="system")
+
+        events: list[dict[str, Any]] = []
+        if finalize:
+            final_ending = self.resolve_final_ending(room)
+            room.ending_triggered = final_ending
+            ep = self.repo.get_dialogue("ending_a_epilogue")
+            if ep and self._meets_trigger_condition(room, ep):
+                self._apply_dialogue_unlocks(room, ep)
+                self.append_log(room, ep["speaker"], ep["text"], kind="ending")
+                events.append(self._build_audio_payload(ep["id"], ep["speaker"], ep["text"], mode="script"))
+
+        return {"result": result, "events": events, "ending": room.ending_triggered}
+
     def serialize_public_state(self, room: RoomState) -> dict[str, Any]:
-        """Return strictly spoiler-free room snapshot for clients (never leaks other players' tokens)."""
+        """Return strictly spoiler-free room snapshot for clients (never leaks other players' tokens or private whispers)."""
         self._expire_stale_mic_lock(room)
         current_act = self.act_for_scene(room.current_scene)
         scene_cfg = self.repo.get_scene(room.current_scene) or {}
@@ -3774,15 +4228,31 @@ class RoomManager:
             for cid in room.clues_found
             if cid in self.repo.clues_catalog
         ]
-        items = [
-            {
-                "id": iid,
-                "label": self.repo.items_catalog[iid]["label"],
-                "detail": self.repo.items_catalog[iid]["detail"],
-            }
-            for iid in room.inventory
-            if iid in self.repo.items_catalog
-        ]
+        items = []
+        for iid in room.inventory:
+            if iid not in self.repo.items_catalog:
+                continue
+            raw_doc = self.repo.evidence_documents.get(iid)
+            sanitized_doc = None
+            if isinstance(raw_doc, dict):
+                reactions = raw_doc.get("present_reactions") or {}
+                sanitized_doc = {
+                    "doc_type": raw_doc.get("doc_type", "dossier"),
+                    "doc_header": raw_doc.get("doc_header", self.repo.items_catalog[iid]["label"]),
+                    "doc_stamp": raw_doc.get("doc_stamp", ""),
+                    "doc_meta": list(raw_doc.get("doc_meta") or []),
+                    "doc_sections": list(raw_doc.get("doc_sections") or []),
+                    "present_prompt_th": raw_doc.get("present_prompt_th", ""),
+                    "can_present_here": room.current_scene in reactions,
+                }
+            items.append(
+                {
+                    "id": iid,
+                    "label": self.repo.items_catalog[iid]["label"],
+                    "detail": self.repo.items_catalog[iid]["detail"],
+                    "doc": sanitized_doc,
+                }
+            )
         ending_obj = self.repo.get_ending(room.ending_triggered) if room.ending_triggered else None
 
         combat_dict = None
@@ -3822,6 +4292,35 @@ class RoomManager:
             }
 
         guideline = self.compute_guideline_snapshot(room)
+        prompt_items = self.get_visible_quick_prompts(room)
+        has_driver = any(p.role_id == "driver" for p in room.players.values())
+        any_damaged = any(
+            p.hp < p.max_hp or p.sanity < p.max_sanity or p.focus < p.max_focus
+            for p in room.players.values()
+        )
+        ded_cfg = self.repo.case_deduction or {}
+        ded_questions = []
+        for q in ded_cfg.get("questions", []):
+            matched_clues = [
+                self.repo.clues_catalog[c]["label"]
+                for c in q.get("proof_clues", [])
+                if c in room.clues_found and c in self.repo.clues_catalog
+            ]
+            matched_items = [
+                self.repo.items_catalog[i]["label"]
+                for i in q.get("proof_items", [])
+                if i in room.inventory and i in self.repo.items_catalog
+            ]
+            ded_questions.append(
+                {
+                    "id": q.get("id", ""),
+                    "prompt": q.get("prompt", ""),
+                    "options": list(q.get("options", [])),
+                    "has_proof": bool(matched_clues or matched_items),
+                    "matched_proof_clues": matched_clues,
+                    "matched_proof_items": matched_items,
+                }
+            )
 
         return {
             "room_code": room.room_code,
@@ -3833,7 +4332,8 @@ class RoomManager:
             "scene_subtitle": scene_cfg.get("subtitle", ""),
             "background_image": scene_cfg.get("background_image", "/assets/scenes/a1_sala.png"),
             "npcs": scene_cfg.get("npcs", []),
-            "quick_prompts": scene_cfg.get("quick_prompts", []),
+            "quick_prompts": [p["text"] for p in prompt_items],
+            "quick_prompt_items": prompt_items,
             "board_node": room.board_node,
             "board_nodes": board_nodes,
             "guideline": guideline,
@@ -3852,6 +4352,30 @@ class RoomManager:
             "live_tts_used": room.live_tts_used,
             "live_tts_limit": room.live_tts_limit,
             "combat": combat_dict,
+            "shared_whispers": list(room.shared_whispers),
+            "rest_status": {
+                "act": current_act,
+                "used_this_act": current_act in room.rest_used_acts,
+                "can_rest": (
+                    bool(room.players)
+                    and not (room.combat and room.combat.active)
+                    and not room.ending_triggered
+                    and current_act not in room.rest_used_acts
+                    and any_damaged
+                ),
+                "has_driver_bonus": has_driver,
+                "hp_gain": 7 if has_driver else 5,
+                "sanity_gain": 3 if has_driver else 2,
+                "focus_gain": 2,
+            },
+            "case_deduction": {
+                "available": room.current_scene in ded_cfg.get("trigger_scenes", ["F6"]),
+                "submitted": room.deduction_result is not None,
+                "title": ded_cfg.get("title", ""),
+                "subtitle": ded_cfg.get("subtitle", ""),
+                "questions": ded_questions,
+                "result": room.deduction_result,
+            },
             "players": [
                 {
                     "id": p.public_id,
